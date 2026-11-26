@@ -1,0 +1,61 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+Personal knowledge pipeline: a URL sent to a Telegram bot is captured verbatim on an always-on Mac mini (Playwright + Defuddle), distilled by LLMs into atomic notes and topic maps (MOCs), and served to humans via a web UI and to agents via MCP. Design decisions (D1–D17) and their rationale live in `PLAN.md`; read it before changing pipeline behavior. User-facing docs, comments and log/notify strings are in Korean.
+
+## Commands
+
+TypeScript runs directly via Node's type stripping (Node ≥ 22.18). There is no build step, no `tsc`, and no linter.
+
+```bash
+npm ci
+npm test                                   # node --test tests/*.test.mjs (same as CI)
+node --test tests/cli-tool.test.mjs        # single test file
+node --test --test-name-pattern 'either order' tests/cli-tool.test.mjs   # single test
+
+npm run cli -- <cmd>     # init | add <url...> [--deep] [--memo m] | capture [--retry] | process | reflect | run
+                         # index [--no-embed] | verify | status | health | ops [--days 3] | retry [--waiting] | login | mcp | web | serve
+npm run serve            # long-running: Telegram bot + web UI (:4321) + MCP HTTP (:4322) + scheduler
+npm run mcp              # MCP over stdio
+```
+
+All npm scripts load `.env` via `--env-file-if-exists`. Data defaults to `./data/` (git-ignored); see `.env.example` for paths, ports and LLM provider order.
+
+Run `npm test` before committing changes to `src/cli-tool.ts`, the agy argv in `src/llm/runners.ts`, `tests/`, the `test` script, or `.github/workflows/test.yml` (from `.cursor/skills/info-processing-verify`).
+
+## Architecture
+
+**Two repositories.** This repo is the pipeline code. The canonical data is a separate git repo at `KNOWLEDGE_DIR` (`data/knowledge`, layout created by `src/init.ts`): `raw/YYYY/MM/<id>.md` (immutable originals), `notes/sources/` (source notes), `notes/<slug>.md` (atomic claims), `topics/` (MOCs), `self/` (interest profile, glossary). Assets go to a second repo at `ASSETS_DIR`. The pipeline commits to these repos itself (`gitCommit` in `src/util.ts`, author `info-pipeline`); `GIT_PUSH=1` enables push.
+
+**Single writer.** Only the pipeline stages write to the knowledge repo. The bot, web UI and MCP write tools (`capture_url`, `promote`) only enqueue into `data/queue/*.json` (`src/queue.ts`). Stages in `src/cli.ts` run under one file lock (`withLock('pipeline')`). Keep this invariant when adding entry points.
+
+**Queue state machine** (`src/queue.ts`): `queued → captured → triaged → reduced → done`, plus `failed` and `waiting`. `waiting` means a usage limit, not a failure: `waiting_stage` records where to resume. Dedup is by normalized URL; re-sending with `!`/`--deep` promotes an existing item to `deep` and re-triages it.
+
+**Stages** (`src/stages/`):
+- `capture.ts`: Playwright with a dedicated Chrome profile (`src/capture/browser.ts`) + Defuddle extraction (`src/capture/extract.ts`), PDFs via `pdftotext`, images to assets/Imgur (`src/capture/assets.ts`). Writes `raw/` and commits. Successful capture immediately runs `process` in the same run.
+- `process.ts`: triage (deep/light/archive; `force_deep` and very short texts skip the LLM) then reduce (deep → atomic claims + source note).
+- `reflect.ts`: incremental reflect/reweave across notes, updates topic MOCs.
+- Write → `verifyAll({ only: written })` → commit, or `gitRevert` (restores `notes/` and `topics/`) on any problem.
+
+**LLM contract** (`src/llm/runners.ts`): models return JSON only; code writes all files. `ask(order, prompt, validate)` tries providers in order (`LLM_TRIAGE_ORDER`, `LLM_REDUCE_ORDER`, `LLM_REFLECT_ORDER`; providers `ollama`, `agy`, `codex`, `claude`). A validation error retries the same provider once. A usage limit (`LimitError`) or unavailability (missing binary, auth expired, timeout) moves to the next provider. If every provider is limited, `LimitError` propagates and the item becomes `waiting`. CLI providers run in a temp sandbox dir with tools disabled.
+
+**agy flag guard** (`src/cli-tool.ts`): `--mode plan` combined with `--disable-slash-commands` is a silent no-op in agy. `CliInvocation` rejects the pair at type level and at runtime (`IncompatibleFlagsError`); use `--sandbox`. A test also asserts `runners.ts` builds agy argv through `CliInvocation`.
+
+**Verification** (`src/verify.ts`), model-independent: frontmatter `type`/`title`, unresolved `[[wikilinks]]` (resolved by basename across the knowledge repo, so basenames must be unique), every `claim` must link each of its `sources`, every list line in a `topic` must contain a wikilink, and any modification to committed `raw/` files is blocked.
+
+**Derived index** (`src/indexer.ts`): `data/index.db` is SQLite (FTS5 trigram for Korean, links, Ollama embeddings). It is fully rebuildable (`rm data/index.db && npm run cli -- index`). `src/query.ts` is the shared read layer for both `src/mcp.ts` and `src/web/server.ts`.
+
+**Serving**: `src/mcp.ts` exposes the same tools over stdio and HTTP (Bearer `MCP_TOKEN`); read tools are annotated read-only. Servers bind `HOST=127.0.0.1`; remote access goes through `tailscale serve`, and ChatGPT through OpenAI's Secure MCP Tunnel launching stdio (`scripts/setup-chatgpt-tunnel.sh`). `/ops` (`src/ops.ts`) is the 3-day quality dashboard and must not display token values.
+
+**Conversation knowledge** (`src/conversation-knowledge.ts`): review-gated. `propose_conversation_knowledge` stores candidates in `data/conversation-candidates/`; only `review_knowledge_candidate` approval writes to `notes/conversations/`. Re-index is manual afterwards.
+
+**Scheduler** is in `serve()` in `src/cli.ts`: a 60 s tick runs named daily slots (process 12:00/19:00/02:00, reflect 03:30, health 08:00, login retry 08:10) once per day, tracked in `data/schedule.json`.
+
+**Deployment**: macOS launchd (`scripts/com.hm.info-pipeline.plist`), installed by `scripts/setup-macmini.sh`. Restart with `launchctl kickstart -k gui/$(id -u)/com.hm.info-pipeline`.
+
+## Constraints
+
+- Public web content and PDFs only. No internal/company or private data goes into the knowledge repo (D1).
+- Secrets (Telegram, Imgur, MCP token) live only in `.env`.
+- For important planning, analysis or research, follow the knowledge-first policy in `AGENTS.md` and `docs/knowledge-use-policy.md`: search the `knowledge` MCP if it is available, trace claims to sources, and never claim a tool ran when it did not. Do not call knowledge write tools unless the task requires it.
