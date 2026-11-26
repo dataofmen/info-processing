@@ -45,10 +45,16 @@ async function uploadImgur(buf: Buffer, title: string, filename = 'image.webp'):
   return { link: j.data.link, deletehash: j.data.deletehash };
 }
 
+// URL 안의 괄호 한 겹을 허용한다. 예: .../File:Zettelkasten_(514941699).jpg
+export const IMAGE_MD_RE = /!\[([^\]]*)\]\(((?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"]*")?\)/g;
+
+export const imageUrls = (markdown: string) =>
+  [...new Set([...markdown.matchAll(IMAGE_MD_RE)].map((m) => m[2]).filter((u) => /^https?:/.test(u)))];
+
 /** 이미지 URL을 받아 assets/YYYY/MM/<id>/img-NN.webp 로 저장하고 문서에 쓸 URL을 돌려준다 */
 export async function storeImages(id: string, markdown: string, title: string): Promise<{ markdown: string; images: string[] }> {
-  const re = /!\[([^\]]*)\]\((\S+?)(?:\s+"[^"]*")?\)/g;
-  const urls = [...new Set([...markdown.matchAll(re)].map((m) => m[2]).filter((u) => /^https?:/.test(u)))];
+  const re = IMAGE_MD_RE;
+  const urls = imageUrls(markdown);
   const y = id.slice(0, 4), mo = id.slice(4, 6);
   const rel = path.join(y, mo, id);
   const dir = path.join(config.assetsDir, rel);
