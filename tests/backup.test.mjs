@@ -1,0 +1,88 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+
+// 기기 두 대를 흉내 낸다. config는 프로세스마다 정해지므로 CLI를 따로 띄운다.
+const repo = path.resolve(import.meta.dirname, '..');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'backup-test-'));
+const machine = (name) => {
+  const r = path.join(tmp, name);
+  return {
+    root: r,
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, KNOWLEDGE_DIR: path.join(r, 'knowledge'), ASSETS_DIR: path.join(r, 'assets'), STATE_DIR: path.join(r, 'state'), INDEX_DB: path.join(r, 'index.db'), BROWSER_PROFILE: path.join(r, 'profile'), OLLAMA_URL: 'http://127.0.0.1:9' },
+  };
+};
+const cli = (m, ...args) => spawnSync(process.execPath, ['src/cli.ts', ...args], { cwd: repo, env: m.env, encoding: 'utf8' });
+const git = (dir, ...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8' }).trim();
+const write = (p, s) => {
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, s);
+};
+
+const A = machine('a');
+const B = machine('b');
+const archive = path.join(tmp, 'state.tar.gz');
+const REMOTE = 'https://example.invalid/knowledge.git';
+
+test('backup on one machine and restore on another', () => {
+  assert.equal(cli(A, 'init').status, 0);
+  const K = A.env.KNOWLEDGE_DIR;
+  git(K, 'remote', 'add', 'origin', REMOTE);
+  const upload = path.join(A.env.STATE_DIR, 'uploads', '1-paper.pdf');
+  write(upload, '%PDF fake');
+  const item = { id: '20261127-pdf-aaaa', url: 'file://paper.pdf', platform: 'pdf', status: 'queued', origin: 'telegram', file: upload, attempts: 0, created_at: '2026-11-27T00:00:00.000Z', updated_at: '2026-11-27T00:00:00.000Z' };
+  write(path.join(A.env.STATE_DIR, 'queue', `${item.id}.json`), JSON.stringify(item));
+  write(path.join(A.env.STATE_DIR, 'conversation-candidates', 'conv-00000000-0000-0000-0000-000000000000.json'), '{"status":"pending"}');
+  write(path.join(A.env.STATE_DIR, 'schedule.json'), '{"reflect":"2026-11-27"}');
+  write(path.join(K, 'notes', 'dirty.md'), 'uncommitted');
+
+  const b = cli(A, 'backup', '--out', archive);
+  assert.equal(b.status, 0, b.stderr);
+  assert.match(b.stderr, /커밋 안 된 파일 1개/);
+  assert.equal(fs.statSync(archive).mode & 0o777, 0o600);
+
+  const r = cli(B, 'restore', archive);
+  assert.equal(r.status, 0, r.stderr);
+  const KB = B.env.KNOWLEDGE_DIR;
+  assert.equal(git(KB, 'rev-parse', 'HEAD'), git(K, 'rev-parse', 'HEAD'));
+  assert.equal(git(KB, 'remote', 'get-url', 'origin'), REMOTE);
+  assert.equal(fs.existsSync(path.join(KB, 'notes', 'dirty.md')), false);
+  const restored = JSON.parse(fs.readFileSync(path.join(B.env.STATE_DIR, 'queue', `${item.id}.json`), 'utf8'));
+  assert.equal(restored.file, path.join(B.env.STATE_DIR, 'uploads', '1-paper.pdf'));
+  assert.equal(fs.readFileSync(restored.file, 'utf8'), '%PDF fake');
+  assert.ok(fs.existsSync(path.join(B.env.STATE_DIR, 'conversation-candidates', 'conv-00000000-0000-0000-0000-000000000000.json')));
+  assert.equal(fs.readFileSync(path.join(B.env.STATE_DIR, 'schedule.json'), 'utf8'), '{"reflect":"2026-11-27"}');
+  assert.match(r.stderr, /assets: 백업에도 원격에도 없음/);
+});
+
+test('restore refuses to overwrite existing state without --force', () => {
+  const again = cli(B, 'restore', archive);
+  assert.notEqual(again.status, 0);
+  assert.match(again.stderr, /이미 상태가 있습니다: queue/);
+  const forced = cli(B, 'restore', archive, '--force');
+  assert.equal(forced.status, 0, forced.stderr);
+  assert.match(forced.stderr, /knowledge: 이미 있어서 건드리지 않음/);
+});
+
+test('restore rejects a file that is not a pipeline backup', () => {
+  const bogus = path.join(tmp, 'bogus.tar.gz');
+  const dir = fs.mkdtempSync(path.join(tmp, 'bogus-'));
+  write(path.join(dir, 'x.txt'), 'x');
+  execFileSync('tar', ['-czf', bogus, '-C', dir, '.']);
+  const r = cli(machine('c'), 'restore', bogus);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /백업 파일이 아닙니다/);
+});
+
+test('doctor reports secrets as set without printing their values', () => {
+  const secret = { MCP_TOKEN: 'mcp-secret-value-123', TELEGRAM_BOT_TOKEN: '123456:telegram-secret-value' };
+  const d = spawnSync(process.execPath, ['src/cli.ts', 'doctor'], { cwd: repo, env: { ...A.env, ...secret }, encoding: 'utf8' });
+  const out = d.stdout + d.stderr;
+  assert.match(out, /MCP_TOKEN: 설정됨/);
+  assert.match(out, /TELEGRAM_BOT_TOKEN: 설정됨/);
+  for (const v of Object.values(secret)) assert.ok(!out.includes(v), `doctor printed a secret value`);
+  assert.match(out, /knowledge 저장소: main@/);
+});

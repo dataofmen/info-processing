@@ -116,7 +116,7 @@ function processStart(pid: number): number | null {
 }
 
 /** 잠금을 쓴 프로세스가 아직 살아 있는가. 재부팅 뒤 같은 PID를 받은 다른 프로세스는 잠금 파일보다 나중에 시작했다. */
-function lockHeld(lock: string, pid: number): boolean {
+export function lockHeld(lock: string, pid: number): boolean {
   if (!pid) return false;
   try {
     process.kill(pid, 0);
@@ -129,7 +129,7 @@ function lockHeld(lock: string, pid: number): boolean {
 
 /** 파이프라인 전역 잠금. 한 번에 하나만 쓴다. */
 export async function withLock<T>(name: string, fn: () => Promise<T>): Promise<T | undefined> {
-  const lock = path.join(config.root, 'data', `${name}.lock`);
+  const lock = path.join(config.stateDir, `${name}.lock`);
   ensureDir(path.dirname(lock));
   try {
     fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
@@ -152,6 +152,28 @@ export async function withLock<T>(name: string, fn: () => Promise<T>): Promise<T
 // ---------- git ----------
 function git(cwd: string, args: string[]) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+export type RepoInfo = { dir: string; git: boolean; head?: string; branch?: string; remote?: string; ahead?: number; dirty: number };
+
+/** 옮기기·점검용 저장소 상태. 네트워크에 접속하지 않는다(ahead는 마지막 fetch/push 기준). */
+export function repoInfo(dir: string): RepoInfo {
+  const info: RepoInfo = { dir, git: fs.existsSync(path.join(dir, '.git')), dirty: 0 };
+  if (!info.git) return info;
+  const tryGit = (args: string[]) => {
+    try {
+      return git(dir, args).trim();
+    } catch {
+      return undefined;
+    }
+  };
+  info.head = tryGit(['rev-parse', '--short', 'HEAD']);
+  info.branch = tryGit(['rev-parse', '--abbrev-ref', 'HEAD']);
+  info.remote = tryGit(['remote', 'get-url', 'origin']) || undefined;
+  const ahead = tryGit(['rev-list', '--count', '@{u}..HEAD']);
+  if (ahead !== undefined) info.ahead = Number(ahead);
+  info.dirty = (tryGit(['status', '--porcelain', '-z']) || '').split('\0').filter(Boolean).length;
+  return info;
 }
 
 export function gitInit(dir: string) {

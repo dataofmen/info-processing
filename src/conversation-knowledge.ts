@@ -11,7 +11,8 @@ export type Candidate = {
  evidence: string[]; conversation_ref?: string; status: 'pending'|'approved'|'rejected';
  created_at: string; reviewed_at?: string; note_path?: string; duplicate_of?: string;
 };
-const directory = () => process.env.CONVERSATION_CANDIDATE_DIR || path.join(config.root,'data','conversation-candidates');
+export const candidateDir = () => process.env.CONVERSATION_CANDIDATE_DIR || path.join(config.stateDir,'conversation-candidates');
+const directory = candidateDir;
 const location = (id:string) => {
  if(!/^conv-[a-f0-9-]{36}$/.test(id)) throw new Error('잘못된 ID');
  return path.join(directory(),id+'.json');

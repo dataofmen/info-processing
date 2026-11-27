@@ -16,6 +16,7 @@ node --test --test-name-pattern 'either order' tests/cli-tool.test.mjs   # singl
 
 npm run cli -- <cmd>     # init | add <url...> [--deep] [--memo m] | capture [--retry] | process | reflect | run
                          # index [--no-embed] | verify | status | health | ops [--days 3] | retry [--waiting] | login | mcp | web | serve
+                         # doctor | backup [--out f] [--with-assets] | restore <f.tar.gz> [--force]
 npm run serve            # long-running: Telegram bot + web UI (:4321) + MCP HTTP (:4322) + scheduler
 npm run mcp              # MCP over stdio
 ```
@@ -53,7 +54,9 @@ Run `npm test` before committing changes to `src/cli-tool.ts`, the agy argv in `
 
 **Scheduler** is in `serve()` in `src/cli.ts`: a 60 s tick runs named daily slots (process 12:00/19:00/02:00, reflect 03:30, health 08:00, login retry 08:10) once per day, tracked in `data/schedule.json`. On start, slots already past today are marked done (not replayed), but pending `captured`/`triaged` items are processed immediately. The pipeline lock (`withLock`) is taken over when its PID is dead or was reused by a process that started after the lock file was written (reboot).
 
-**Deployment**: macOS launchd (`scripts/com.hm.info-pipeline.plist`), installed by `scripts/setup-macmini.sh`. Restart with `launchctl kickstart -k gui/$(id -u)/com.hm.info-pipeline`.
+**Deployment**: macOS launchd (`scripts/com.hm.info-pipeline.plist`), installed by `scripts/setup.sh [backup.tar.gz]` (`setup-macmini.sh` is a compatibility wrapper). Restart with `launchctl kickstart -k gui/$(id -u)/com.hm.info-pipeline`.
+
+**Portability**: all non-git operational state lives under `config.stateDir` (`STATE_DIR`, default `data/`): queue, lock, `schedule.json`, uploads, conversation candidates. Put new state there and add it to `stateEntries()` in `src/backup.ts`. `backup` bundles that state plus the knowledge repo (`git bundle`; assets with `--with-assets`); it never includes `.env`, the browser profile or `index.db`. `restore` refuses to overwrite existing state without `--force`, never touches an existing repo, and rewrites queue `file` paths to the local uploads dir. `doctor` (`src/doctor.ts`) is read-only and must only report whether a secret is set, never its value (tested).
 
 ## Constraints
 

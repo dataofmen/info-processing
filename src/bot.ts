@@ -63,7 +63,7 @@ export function startBot(onEnqueue: () => void) {
     if ((doc.file_size || 0) > 20 * 1024 * 1024) return void (await ctx.reply('20MB를 넘는 파일은 텔레그램 봇이 받을 수 없습니다. PDF URL로 보내 주세요.'));
     const f = await ctx.getFile();
     const r = await fetch(`https://api.telegram.org/file/bot${config.telegramToken}/${f.file_path}`);
-    const dir = path.join(config.root, 'data', 'uploads');
+    const dir = config.uploadsDir;
     ensureDir(dir);
     const local = path.join(dir, `${Date.now()}-${name.replace(/[^\w.\-가-힣]/g, '_')}`);
     fs.writeFileSync(local, Buffer.from(await r.arrayBuffer()));

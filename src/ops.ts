@@ -83,7 +83,7 @@ export function opsMetrics(days = 3) {
 
 export function saveOpsSnapshot(days = 3) {
   const m = opsMetrics(days);
-  const p = path.join(config.root, 'data', 'ops-latest.json');
+  const p = path.join(config.stateDir, 'ops-latest.json');
   writeJson(p, m);
   return m;
 }

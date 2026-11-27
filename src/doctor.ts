@@ -1,0 +1,119 @@
+/**
+ * 새 기기에 옮긴 뒤나 재시작 직후에 무엇이 빠졌는지 점검한다. 읽기만 하고 고치지 않는다.
+ * 비밀값은 "설정됨/비어 있음"만 보여 주고 값은 출력하지 않는다.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { config } from './config.ts';
+import * as Q from './queue.ts';
+import { lockHeld, repoInfo } from './util.ts';
+
+export type Level = 'ok' | 'warn' | 'fail';
+export type Check = { level: Level; name: string; detail: string; fix?: string };
+
+const has = (cmd: string) => spawnSync('/bin/sh', ['-c', 'command -v "$1"', 'sh', cmd], { stdio: 'ignore' }).status === 0;
+
+function nodeVersion(): Check {
+  const [maj, min] = process.versions.node.split('.').map(Number);
+  const ok = maj > 22 || (maj === 22 && min >= 18);
+  return { level: ok ? 'ok' : 'fail', name: 'Node.js', detail: process.versions.node, fix: ok ? undefined : 'Node.js 22.18 이상 설치' };
+}
+
+function secrets(): Check[] {
+  const env = path.join(config.root, '.env');
+  const out: Check[] = [];
+  out.push(fs.existsSync(env) ? { level: 'ok', name: '.env', detail: '있음' } : { level: 'fail', name: '.env', detail: '없음', fix: 'cp .env.example .env 후 값 채우기' });
+  const item = (name: string, set: boolean, level: Level, fix: string): Check => ({ level: set ? 'ok' : level, name, detail: set ? '설정됨' : '비어 있음', fix: set ? undefined : fix });
+  out.push(item('TELEGRAM_BOT_TOKEN', !!config.telegramToken, 'warn', '.env에 봇 토큰(BotFather). 없으면 봇 없이 웹·MCP·CLI로만 수집'));
+  out.push(item('TELEGRAM_ALLOWED_CHAT_IDS', config.telegramAllowed.length > 0, config.telegramToken ? 'fail' : 'warn', '.env에 본인 chat ID. 비우면 봇이 아무에게도 응답하지 않음'));
+  out.push(item('MCP_TOKEN', !!config.mcpToken, 'warn', '.env에 MCP_TOKEN. 없으면 MCP HTTP를 쓸 수 없음(stdio는 가능)'));
+  return out;
+}
+
+function repos(): Check[] {
+  const out: Check[] = [];
+  for (const [name, dir] of [['knowledge', config.knowledgeDir], ['assets', config.assetsDir]] as const) {
+    const r = repoInfo(dir);
+    if (!r.git) {
+      out.push({ level: 'fail', name: `${name} 저장소`, detail: `${dir} 없음`, fix: 'npm run cli -- restore <백업> 또는 git clone <원격> 후 npm run cli -- init' });
+      continue;
+    }
+    if (!r.head) {
+      out.push({ level: 'ok', name: `${name} 저장소`, detail: '빈 저장소(아직 커밋 없음)' });
+      continue;
+    }
+    out.push({ level: 'ok', name: `${name} 저장소`, detail: `${r.branch}@${r.head}` });
+    if (!r.remote) out.push({ level: 'warn', name: `${name} 원격`, detail: '없음 — 이 기기에만 있음', fix: 'scripts/connect-github.sh, 옮길 때는 npm run cli -- backup' });
+    else if (r.ahead) out.push({ level: 'warn', name: `${name} 원격`, detail: `push 안 된 커밋 ${r.ahead}개`, fix: `git -C ${dir} push` });
+    else out.push({ level: 'ok', name: `${name} 원격`, detail: r.remote });
+    if (r.dirty) out.push({ level: 'warn', name: `${name} 작업 트리`, detail: `커밋 안 된 파일 ${r.dirty}개`, fix: name === 'knowledge' ? '다음 단계 시작 때 끊긴 작업으로 보고 raw/notes/topics를 되돌린다' : `git -C ${dir} status` });
+    if (config.gitPush && !r.remote) out.push({ level: 'fail', name: `${name} push`, detail: 'GIT_PUSH=1인데 원격이 없음', fix: 'scripts/connect-github.sh 또는 GIT_PUSH=0' });
+  }
+  return out;
+}
+
+function state(): Check[] {
+  const out: Check[] = [];
+  const lock = path.join(config.stateDir, 'pipeline.lock');
+  if (fs.existsSync(lock)) {
+    const pid = Number(fs.readFileSync(lock, 'utf8'));
+    out.push(lockHeld(lock, pid) ? { level: 'ok', name: '잠금', detail: `실행 중 (pid ${pid})` } : { level: 'warn', name: '잠금', detail: `남은 잠금 (pid ${pid})`, fix: '다음 실행에서 자동 정리' });
+  } else out.push({ level: 'ok', name: '잠금', detail: '없음(대기 중)' });
+  const c = Q.counts();
+  const total = Object.values(c).reduce((a, b) => a + b, 0);
+  out.push({ level: 'ok', name: '대기열', detail: total ? Object.entries(c).map(([k, v]) => `${k} ${v}`).join(' · ') : '비어 있음' });
+  if (c.failed) out.push({ level: 'warn', name: '실패 항목', detail: `${c.failed}건`, fix: 'npm run cli -- retry' });
+  const missing = Q.all().filter((i) => i.status === 'queued' && i.file && !fs.existsSync(i.file));
+  if (missing.length) out.push({ level: 'fail', name: '업로드 파일', detail: `대기열이 가리키는 파일 ${missing.length}개 없음`, fix: '백업에서 restore 하거나 해당 파일을 봇에 다시 보내기' });
+  out.push(fs.existsSync(config.indexDb) ? { level: 'ok', name: '색인', detail: 'index.db 있음' } : { level: 'warn', name: '색인', detail: '없음', fix: 'npm run cli -- index (serve 시작 때도 만든다)' });
+  return out;
+}
+
+async function tools(): Promise<Check[]> {
+  const out: Check[] = [];
+  const used = new Set([...config.llm.triage, ...config.llm.reduce, ...config.llm.reflect]);
+  for (const cli of ['agy', 'codex', 'claude']) {
+    if (!used.has(cli)) continue;
+    out.push(has(cli) ? { level: 'ok', name: cli, detail: '설치됨 (로그인 상태는 실행해 봐야 안다)' } : { level: 'warn', name: cli, detail: '없음 — 다음 프로바이더로 넘어감', fix: `${cli} 설치 후 한 번 실행해 로그인` });
+  }
+  for (const [stage, order] of Object.entries(config.llm)) {
+    const usable = order.filter((n) => n === 'ollama' || has(n));
+    if (!usable.length) out.push({ level: 'fail', name: `LLM ${stage}`, detail: `쓸 수 있는 프로바이더 없음 (${order.join(',')})`, fix: `LLM_${stage.toUpperCase()}_ORDER 확인` });
+  }
+  try {
+    const r = await fetch(`${config.ollama.url}/api/tags`, { signal: AbortSignal.timeout(2000) });
+    const names: string[] = r.ok ? ((await r.json()) as any).models.map((m: any) => m.name) : [];
+    const present = (m: string) => names.some((n) => n === m || n === `${m}:latest`);
+    out.push(present(config.ollama.embedModel) ? { level: 'ok', name: '임베딩 모델', detail: config.ollama.embedModel } : { level: 'warn', name: '임베딩 모델', detail: `${config.ollama.embedModel} 없음 — 전문 검색만`, fix: `ollama pull ${config.ollama.embedModel}` });
+    if (used.has('ollama')) out.push(present(config.ollama.chatModel) ? { level: 'ok', name: '로컬 분류 모델', detail: config.ollama.chatModel } : { level: 'warn', name: '로컬 분류 모델', detail: `${config.ollama.chatModel} 없음 — 다음 프로바이더로 넘어감`, fix: `ollama pull ${config.ollama.chatModel}` });
+  } catch {
+    out.push({ level: 'warn', name: 'Ollama', detail: `${config.ollama.url} 응답 없음 — 임베딩 없이 전문 검색만`, fix: 'brew services start ollama' });
+  }
+  const chrome = os.platform() === 'darwin' ? fs.existsSync('/Applications/Google Chrome.app') : has('google-chrome') || has('google-chrome-stable');
+  out.push(chrome ? { level: 'ok', name: 'Chrome', detail: '있음' } : { level: 'fail', name: 'Chrome', detail: '없음 — 웹 수집 불가', fix: 'Google Chrome 설치' });
+  out.push(fs.existsSync(config.browserProfile) ? { level: 'ok', name: '브라우저 프로필', detail: '있음' } : { level: 'warn', name: '브라우저 프로필', detail: '없음 — X·LinkedIn 로그인 필요', fix: 'npm run login' });
+  out.push(has('pdftotext') && has('pdfinfo') ? { level: 'ok', name: 'pdftotext', detail: '있음' } : { level: 'warn', name: 'pdftotext', detail: '없음 — PDF 수집 불가', fix: 'brew install poppler' });
+  return out;
+}
+
+function service(): Check[] {
+  if (os.platform() !== 'darwin') return [];
+  const uid = process.getuid?.() ?? 0;
+  const ok = spawnSync('launchctl', ['print', `gui/${uid}/com.hm.info-pipeline`], { stdio: 'ignore' }).status === 0;
+  return [ok ? { level: 'ok', name: 'launchd 서비스', detail: '등록됨' } : { level: 'warn', name: 'launchd 서비스', detail: '등록 안 됨 — 상시 실행 안 함', fix: './scripts/setup.sh' }];
+}
+
+export async function doctor(): Promise<Check[]> {
+  return [nodeVersion(), ...secrets(), ...repos(), ...state(), ...(await tools()), ...service()];
+}
+
+const ICON: Record<Level, string> = { ok: '✅', warn: '⚠️ ', fail: '❌' };
+
+export function formatChecks(checks: Check[]): string {
+  const lines = checks.map((c) => `${ICON[c.level]} ${c.name}: ${c.detail}${c.fix ? `\n     → ${c.fix}` : ''}`);
+  const n = (l: Level) => checks.filter((c) => c.level === l).length;
+  lines.push('', `문제 ${n('fail')}건 · 주의 ${n('warn')}건 · 정상 ${n('ok')}건`);
+  return lines.join('\n');
+}

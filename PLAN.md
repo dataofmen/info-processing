@@ -31,6 +31,7 @@
 | D14a | (2026-10-13) MCP 접근을 ChatGPT 한 곳에 한해 넓힌다: OpenAI Secure MCP Tunnel이 맥미니에서 MCP를 stdio로 띄워 중계. 공개 포트 없음, 이 경로는 토큰 없음(기기 내부 연결) | ChatGPT는 tailnet에 접근 불가·Bearer 토큰 미지원. 데이터는 공개 웹 글이라 D1 경계 안 |
 | D16 | 노트·주제는 한국어, 원문·인용은 원어, 용어집 `self/glossary.md` | 표기 일관성 |
 | D17 | 언어 TypeScript 하나(Node ≥22.13, 타입 스트리핑), `pipeline` 저장소는 `knowledge`와 분리 | Defuddle·Playwright·MCP SDK 모두 TS |
+| D18 | (2026-11-27) 기기에 묶이지 않게: git 밖 상태는 `STATE_DIR` 한 곳, `backup`/`restore`로 파일 하나에 옮기고 `doctor`로 점검. 끊긴 단계의 미커밋 파일은 다음 단계가 되돌린다 | 맥미니 교체·재설치·재부팅 때 손으로 복구하지 않기 위해 |
 
 ## 실행 주체
 | 작업 | 1순위 | 대체 |

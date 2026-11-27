@@ -5,13 +5,18 @@ const env = process.env;
 const p = (v: string | undefined, d: string) => path.resolve(root, v || d);
 const list = (v: string | undefined, d: string) => (v || d).split(',').map((s) => s.trim()).filter(Boolean);
 
+const stateDir = p(env.STATE_DIR, 'data');
+
 export const config = {
   root,
+  /** git에 없는 운영 상태(대기열·잠금·일정·업로드·대화 후보). backup/restore 대상 */
+  stateDir,
+  uploadsDir: path.join(stateDir, 'uploads'),
   knowledgeDir: p(env.KNOWLEDGE_DIR, 'data/knowledge'),
   assetsDir: p(env.ASSETS_DIR, 'data/assets'),
   browserProfile: p(env.BROWSER_PROFILE, 'data/browser-profile'),
   indexDb: p(env.INDEX_DB, 'data/index.db'),
-  queueDir: p(env.QUEUE_DIR, 'data/queue'),
+  queueDir: p(env.QUEUE_DIR, path.join(stateDir, 'queue')),
   host: env.HOST || '127.0.0.1',
   webPort: Number(env.WEB_PORT || 4321),
   mcpPort: Number(env.MCP_PORT || 4322),

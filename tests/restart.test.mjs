@@ -8,6 +8,7 @@ import { execFileSync, spawn } from 'node:child_process';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'restart-test-'));
 process.env.KNOWLEDGE_DIR = path.join(root, 'knowledge');
 process.env.ASSETS_DIR = path.join(root, 'assets');
+process.env.STATE_DIR = path.join(root, 'state');
 const { config } = await import('../src/config.ts');
 const { gitRevert, recoverInterrupted, withLock } = await import('../src/util.ts');
 const { initKnowledge } = await import('../src/init.ts');
@@ -58,7 +59,7 @@ test('gitRevert after a failed verify does not delete uncommitted conversation n
 });
 
 const lockName = `test-${process.pid}`;
-const lockFile = path.join(config.root, 'data', `${lockName}.lock`);
+const lockFile = path.join(config.stateDir, `${lockName}.lock`);
 const run = () => withLock(lockName, async () => 'ran');
 
 test('lock held by a live process that started before the lock was written is respected', async () => {

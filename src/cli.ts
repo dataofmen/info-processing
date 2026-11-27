@@ -88,7 +88,7 @@ async function serve() {
     ['ops-snapshot', '08:05', async () => { saveOpsSnapshot(3); }],
     ['retry-login', '08:10', () => capture(true)],
   ];
-  const statePath = path.join(config.root, 'data', 'schedule.json');
+  const statePath = path.join(config.stateDir, 'schedule.json');
   const tick = async () => {
     const d = new Date();
     const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
@@ -168,6 +168,31 @@ async function main() {
       }
       return;
     }
+    case 'doctor': {
+      const { doctor, formatChecks } = await import('./doctor.ts');
+      const checks = await doctor();
+      console.log(formatChecks(checks));
+      if (checks.some((c) => c.level === 'fail')) process.exitCode = 1;
+      return;
+    }
+    case 'backup': {
+      const { backup } = await import('./backup.ts');
+      const r = await withLock('pipeline', async () => backup({ out: opt('--out'), withAssets: flag('--with-assets') }));
+      if (!r) return void (process.exitCode = 1);
+      r.warnings.forEach((w) => log('⚠️', w));
+      return log(`백업: ${r.out} (상태 ${r.manifest.state.join(', ') || '없음'} · 저장소 ${Object.entries(r.manifest.repos).filter(([, v]) => v.bundled).map(([k]) => k).join(', ') || '없음'})`);
+    }
+    case 'restore': {
+      const file = args.find((a) => !a.startsWith('--'));
+      if (!file) throw new Error('사용법: restore <백업.tar.gz> [--force]');
+      const { restore } = await import('./backup.ts');
+      // 서비스가 단계를 돌리는 중이면 잠금 때문에 건너뛴다. 옮길 때는 서비스를 멈춘 뒤 실행한다.
+      const r = await withLock('pipeline', async () => restore(file, { force: flag('--force') }));
+      if (!r) return void (process.exitCode = 1);
+      r.done.forEach((d) => log('복원:', d));
+      r.skipped.forEach((s) => log('건너뜀:', s));
+      return log('다음: npm run cli -- init && npm run cli -- index && npm run cli -- doctor');
+    }
     case 'login':
       return loginSession();
     case 'mcp':
@@ -179,7 +204,8 @@ async function main() {
     default:
       console.log(`사용법: npm run cli -- <명령>
   init | add <url...> [--deep] [--memo 메모] | capture [--retry] | process | reflect | run
-  index [--no-embed] | verify | status | health | ops [--days 3] | retry [--waiting] | login | mcp | web | serve`);
+  index [--no-embed] | verify | status | health | ops [--days 3] | retry [--waiting] | login | mcp | web | serve
+  doctor | backup [--out 파일] [--with-assets] | restore <백업.tar.gz> [--force]`);
   }
 }
 

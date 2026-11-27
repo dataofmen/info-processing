@@ -31,6 +31,9 @@ pipeline (이 저장소, 코드)          data/ (맥미니 로컬, git 제외)
 | `npm run login` | 자동화 브라우저에서 X·LinkedIn 로그인 (Threads는 공개 글을 로그인 없이 받음. 필요하면 `-- --threads`) |
 | `npm run mcp` | MCP stdio 모드 (같은 기기의 에이전트용) |
 | `npm run imgur:auth [-- --check \| --test-upload]` | Imgur refresh token 발급·확인 |
+| `npm run cli -- doctor` | 설치·설정·저장소·대기열·도구 점검. 비밀값은 설정 여부만 표시 |
+| `npm run cli -- backup [--out 파일] [--with-assets]` | git에 없는 상태 + knowledge를 파일 하나로 (옮기기용) |
+| `npm run cli -- restore <백업.tar.gz> [--force]` | 다른 기기의 백업을 이 기기에 풀기 |
 
 ## 일정 (맥미니 로컬 시각)
 | 시각 | 작업 | 실행 주체 |
@@ -76,15 +79,50 @@ ChatGPT 서버는 tailnet 주소에 접근할 수 없고, 고정 토큰(Bearer) 
 
 **주의:** 저장소의 `AGENTS.md`는 저장소를 사용하는 에이전트에게 적용되는 규칙이며 ChatGPT 전체 대화에 적용되는 전역 자동 검색 설정은 아니다.
 
-## 맥미니 설치
+## 설치
 ```bash
 git clone https://github.com/dataofmen/info-processing.git && cd info-processing
-./scripts/setup-macmini.sh     # 의존성·Ollama 모델·launchd 등록
+./scripts/setup.sh             # 의존성·Ollama 모델·초기화·launchd 등록·점검(doctor)
 npm run login                  # 자동화 브라우저 로그인
 vi .env                        # 텔레그램 토큰·허용 chat ID, MCP_TOKEN, MCP_PUBLIC_URL (HOST는 127.0.0.1 유지)
 ./scripts/connect-github.sh    # (선택) knowledge·assets 비공개 저장소 생성·연결
 ```
-비밀값(텔레그램 토큰, Imgur, MCP 토큰)은 `.env`에만 둔다. `.env`는 git에 올라가지 않는다.
+비밀값(텔레그램 토큰, Imgur, MCP 토큰)은 `.env`에만 둔다. `.env`는 git에도 백업에도 들어가지 않는다.
+
+## 다시 시작
+```bash
+launchctl kickstart -k gui/$(id -u)/com.hm.info-pipeline   # 서비스 재시작
+npm run cli -- doctor                                       # 무엇이 빠졌는지 점검
+```
+재시작·정전·강제 종료 뒤에도 따로 손볼 것은 없다.
+- 단계가 중간에 끊겨 커밋 안 된 `raw/`·`notes/`·`topics/`는 다음 단계 시작 때 되돌리고 그 글을 다시 처리한다(텔레그램 ♻️ 알림). 승인된 대화 노트와 `self/`는 건드리지 않는다.
+- 재부팅 뒤 남은 잠금은 자동으로 정리한다.
+- 수집만 되고 증류를 기다리던 글은 서비스가 켜지자마자 처리한다. 그날 이미 지난 일정(reflect·일일 알림)은 다시 돌리지 않는다.
+
+## 옮기기 (다른 기기로)
+| 무엇 | 어디에 | 옮기는 방법 |
+|---|---|---|
+| knowledge 저장소 | `data/knowledge` (git) | 백업에 포함(git bundle). 원격 주소도 함께 옮겨진다 |
+| assets 저장소 | `data/assets` (git) | GitHub 원격에서 받거나 `backup --with-assets` |
+| 대기열·대화 후보·업로드·일정 기록 | `data/` (`STATE_DIR`) | 백업에 포함 |
+| 비밀값 | `.env` | **직접 옮긴다**(백업에 넣지 않음) |
+| X·LinkedIn 로그인 | `data/browser-profile` | 새 기기에서 `npm run login` |
+| 색인 | `data/index.db` | 옮기지 않음. 설치 때 다시 만든다 |
+
+```bash
+# 옛 기기: 서비스를 멈추고 백업 (멈추지 않으면 그 사이 들어온 글이 빠질 수 있다)
+launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.hm.info-pipeline.plist
+npm run cli -- backup --out ~/info-state.tar.gz      # 경고가 나오면 읽어 본다(push 안 된 커밋 등)
+
+# 새 기기: 백업 파일과 .env를 복사한 뒤
+git clone https://github.com/dataofmen/info-processing.git && cd info-processing
+cp ~/옮긴/.env .env
+./scripts/setup.sh ~/info-state.tar.gz              # 복원 → 초기화 → 색인 → launchd → 점검
+npm run login
+```
+- 백업 파일에는 메모와 대화 후보가 들어 있어 권한 600으로 만든다. 옮긴 뒤 지운다.
+- 이미 상태가 있는 기기에는 복원하지 않는다. 덮어쓰려면 `restore <파일> --force`(knowledge·assets 저장소는 이미 있으면 그대로 둔다).
+- 같은 텔레그램 봇 토큰으로 두 기기가 동시에 돌면 텔레그램이 충돌 오류(409)를 내고 한쪽만 메시지를 받는다. 옛 기기의 서비스를 꼭 멈춘다.
 
 ## Imgur 연결 (선택)
 이미지를 문서 안에서 Imgur URL로 보여 주려면 계정 연결 토큰이 필요하다. 없으면 이미지는 맥미니에 저장되고 웹 UI에서만 보인다.
