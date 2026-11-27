@@ -98,7 +98,7 @@ export async function buildIndex(opts: { embeddings?: boolean } = {}) {
       const batch = missing.slice(i, i + 32);
       const vecs = await embed(batch.map((b) => b.text));
       if (!vecs) {
-        if (i === 0) log('임베딩 서버 없음 → 의미 검색 없이 색인(전문 검색만)');
+        if (i === 0) log('임베딩 사용 불가(서버 또는 모델 없음) → 의미 검색 없이 색인(전문 검색만)');
         break;
       }
       batch.forEach((b, j) => {

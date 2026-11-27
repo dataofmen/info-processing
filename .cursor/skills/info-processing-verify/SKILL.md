@@ -25,7 +25,7 @@ npm ci
 npm test
 ```
 
-`npm test` is `node --test tests/*.test.mjs`. That runs every `tests/*.test.mjs` file (currently `assets`, `backup`, `cli-tool`, `conversation-knowledge` and `restart`). The same two commands are what `.github/workflows/test.yml` runs.
+`npm test` is `node --test tests/*.test.mjs`. That runs every `tests/*.test.mjs` file (currently `assets`, `backup`, `cli-tool`, `conversation-knowledge`, `ollama` and `restart`). The same two commands are what `.github/workflows/test.yml` runs.
 
 ## What failure means
 

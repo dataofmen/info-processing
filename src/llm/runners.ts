@@ -7,6 +7,8 @@ import { log } from '../util.ts';
 import { CliInvocation, agyCli } from '../cli-tool.ts';
 
 export class LimitError extends Error {}
+/** 설치·모델·로그인 문제. 같은 요청을 다시 보내도 소용없으므로 곧바로 다음 프로바이더로 넘어간다. */
+export class UnavailableError extends Error {}
 
 const LIMIT_RE = /rate.?limit|quota|usage limit|limit reached|resource.?exhausted|\b429\b|too many requests|exceeded|credit balance|hit your limit/i;
 
@@ -63,6 +65,7 @@ const providers: Record<string, (prompt: string) => Promise<string>> = {
       method: 'POST',
       body: JSON.stringify({ model: config.ollama.chatModel, stream: false, format: 'json', think: false, messages: [{ role: 'user', content: `${prompt}\n\n${HEAD}` }] }),
     });
+    if (r.status === 404) throw new UnavailableError(`ollama: 모델 ${config.ollama.chatModel} 없음 (ollama pull ${config.ollama.chatModel})`);
     if (!r.ok) throw new Error(`ollama ${r.status}`);
     return ((await r.json()) as any).message.content;
   },
@@ -100,7 +103,7 @@ export async function ask<T>(order: string[], prompt: string, validate: (v: any)
           log(`${name} 사용량 제한 → 다음 프로바이더`);
           break;
         }
-        if (e.code === 'ENOENT' || /ECONNREFUSED|fetch failed|Auth method|not logged in|login required|종료 코드 41|시간 초과|timed? out|failed to authenticate|session expired|please (log ?in|run .*login)/i.test(e.message)) {
+        if (e instanceof UnavailableError || e.code === 'ENOENT' || /ECONNREFUSED|fetch failed|Auth method|not logged in|login required|종료 코드 41|시간 초과|timed? out|failed to authenticate|session expired|please (log ?in|run .*login)/i.test(e.message)) {
           unavailable++;
           log(`${name} 사용 불가(${e.code || e.message}) → 다음`);
           break;
@@ -113,9 +116,16 @@ export async function ask<T>(order: string[], prompt: string, validate: (v: any)
   throw lastErr || new Error('사용 가능한 프로바이더 없음');
 }
 
+let embedModelWarned = false;
+
 export async function embed(texts: string[]): Promise<number[][] | null> {
   try {
     const r = await fetch(`${config.ollama.url}/api/embed`, { method: 'POST', body: JSON.stringify({ model: config.ollama.embedModel, input: texts }) });
+    if (r.status === 404) {
+      if (!embedModelWarned) log(`임베딩 모델 ${config.ollama.embedModel} 없음 (ollama pull ${config.ollama.embedModel})`);
+      embedModelWarned = true;
+      return null;
+    }
     if (!r.ok) return null;
     return ((await r.json()) as any).embeddings;
   } catch {
