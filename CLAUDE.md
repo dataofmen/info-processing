@@ -37,6 +37,7 @@ Run `npm test` before committing changes to `src/cli-tool.ts`, the agy argv in `
 - `process.ts`: triage (deep/light/archive; `force_deep` and very short texts skip the LLM) then reduce (deep → atomic claims + source note).
 - `reflect.ts`: incremental reflect/reweave across notes, updates topic MOCs.
 - Write → `verifyAll({ only: written })` → commit, or `gitRevert` (restores `notes/` and `topics/`) on any problem.
+- Queue status advances only after the commit, so anything uncommitted is redone. Every stage starts with `recoverInterrupted` (`src/util.ts`), which discards uncommitted `raw/`, `notes/`, `topics/` left by a killed run. Approved conversation notes (`notes/conversations/`, written uncommitted by MCP review) are committed first and never reverted; `self/` is never touched. Never commit with a bare `git add -A` outside a stage (`initKnowledge` commits only the files it created).
 
 **LLM contract** (`src/llm/runners.ts`): models return JSON only; code writes all files. `ask(order, prompt, validate)` tries providers in order (`LLM_TRIAGE_ORDER`, `LLM_REDUCE_ORDER`, `LLM_REFLECT_ORDER`; providers `ollama`, `agy`, `codex`, `claude`). A validation error retries the same provider once. A usage limit (`LimitError`) or unavailability (missing binary, auth expired, timeout) moves to the next provider. If every provider is limited, `LimitError` propagates and the item becomes `waiting`. CLI providers run in a temp sandbox dir with tools disabled.
 
@@ -50,7 +51,7 @@ Run `npm test` before committing changes to `src/cli-tool.ts`, the agy argv in `
 
 **Conversation knowledge** (`src/conversation-knowledge.ts`): review-gated. `propose_conversation_knowledge` stores candidates in `data/conversation-candidates/`; only `review_knowledge_candidate` approval writes to `notes/conversations/`. Re-index is manual afterwards.
 
-**Scheduler** is in `serve()` in `src/cli.ts`: a 60 s tick runs named daily slots (process 12:00/19:00/02:00, reflect 03:30, health 08:00, login retry 08:10) once per day, tracked in `data/schedule.json`.
+**Scheduler** is in `serve()` in `src/cli.ts`: a 60 s tick runs named daily slots (process 12:00/19:00/02:00, reflect 03:30, health 08:00, login retry 08:10) once per day, tracked in `data/schedule.json`. On start, slots already past today are marked done (not replayed), but pending `captured`/`triaged` items are processed immediately. The pipeline lock (`withLock`) is taken over when its PID is dead or was reused by a process that started after the lock file was written (reboot).
 
 **Deployment**: macOS launchd (`scripts/com.hm.info-pipeline.plist`), installed by `scripts/setup-macmini.sh`. Restart with `launchctl kickstart -k gui/$(id -u)/com.hm.info-pipeline`.
 

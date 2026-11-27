@@ -1,6 +1,6 @@
 import { config } from './config.ts';
 import * as Q from './queue.ts';
-import { gitCommit, log, readJson, withLock, writeJson } from './util.ts';
+import { gitCommit, log, readJson, recoverInterrupted, withLock, writeJson } from './util.ts';
 import { initKnowledge } from './init.ts';
 import { runCapture } from './stages/capture.ts';
 import { runProcess } from './stages/process.ts';
@@ -22,6 +22,11 @@ const opt = (f: string) => {
 async function stage(name: string, fn: () => Promise<unknown>) {
   return withLock('pipeline', async () => {
     try {
+      const undone = recoverInterrupted(config.knowledgeDir);
+      if (undone.length) {
+        log(`중단된 작업 정리: 커밋 안 된 파일 ${undone.length}개 되돌림`, undone.slice(0, 5));
+        await notify(`♻️ 중단된 작업 정리: 커밋 안 된 파일 ${undone.length}개를 되돌렸습니다. 해당 글은 다시 처리됩니다.`);
+      }
       const r = await fn();
       return r;
     } catch (e: any) {
@@ -108,7 +113,15 @@ async function serve() {
     writeJson(statePath, st);
   }
   setInterval(() => tick().catch((e) => log('tick 오류', e.message)), 60_000);
-  tick();
+  // 재시작 직후: 수집만 되고 증류를 기다리던 글은 다음 일정까지 미루지 않고 바로 처리한다.
+  // 잠금을 같은 프로세스가 쥐고 있으면 건너뛰므로 tick이 끝난 뒤에 순서대로 돌린다.
+  (async () => {
+    await tick();
+    if (Q.all().some((i) => i.status === 'captured' || i.status === 'triaged')) {
+      log('재시작: 밀린 분류·증류 처리');
+      await process_();
+    }
+  })().catch((e) => log('시작 처리 오류', e.message));
 }
 
 async function main() {

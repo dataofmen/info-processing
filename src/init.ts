@@ -55,8 +55,11 @@ const INTERESTS = ``; // 클립 200건 시점에 AI가 제안 → 사람이 승�
 export function initKnowledge() {
   gitInit(config.knowledgeDir);
   for (const d of ['raw', 'notes/sources', 'topics', 'self', 'ops']) ensureDir(kpath(d));
+  const created: string[] = [];
   const put = (rel: string, s: string) => {
-    if (!fs.existsSync(kpath(rel))) writeFile(kpath(rel), s);
+    if (fs.existsSync(kpath(rel))) return;
+    writeFile(kpath(rel), s);
+    created.push(rel);
   };
   put('AGENTS.md', AGENTS);
   put('CLAUDE.md', 'AGENTS.md를 먼저 읽는다.\n');
@@ -66,5 +69,6 @@ export function initKnowledge() {
   if (INTERESTS) put('self/interests.md', INTERESTS);
   ensureDir(config.assetsDir);
   gitInit(config.assetsDir);
-  gitCommit(config.knowledgeDir, 'init: knowledge scaffold');
+  // 만든 파일만 커밋한다. 전체를 커밋하면 중간에 끊긴 단계의 파일까지 검증 없이 들어간다.
+  if (created.length) gitCommit(config.knowledgeDir, 'init: knowledge scaffold', created);
 }

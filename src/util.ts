@@ -105,6 +105,28 @@ export function walk(dir: string, ext = '.md'): string[] {
   return out;
 }
 
+function processStart(pid: number): number | null {
+  try {
+    const s = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const t = Date.parse(s);
+    return Number.isNaN(t) ? null : t;
+  } catch {
+    return null;
+  }
+}
+
+/** 잠금을 쓴 프로세스가 아직 살아 있는가. 재부팅 뒤 같은 PID를 받은 다른 프로세스는 잠금 파일보다 나중에 시작했다. */
+function lockHeld(lock: string, pid: number): boolean {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  const started = processStart(pid);
+  return !(started && started > fs.statSync(lock).mtimeMs + 1000);
+}
+
 /** 파이프라인 전역 잠금. 한 번에 하나만 쓴다. */
 export async function withLock<T>(name: string, fn: () => Promise<T>): Promise<T | undefined> {
   const lock = path.join(config.root, 'data', `${name}.lock`);
@@ -113,15 +135,11 @@ export async function withLock<T>(name: string, fn: () => Promise<T>): Promise<T
     fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
   } catch {
     const pid = Number(fs.readFileSync(lock, 'utf8'));
-    let alive = false;
-    try {
-      process.kill(pid, 0);
-      alive = true;
-    } catch {}
-    if (alive) {
+    if (lockHeld(lock, pid)) {
       log(`잠금 사용 중(${name}, pid ${pid}) — 건너뜀`);
       return undefined;
     }
+    log(`남은 잠금 정리(${name}, pid ${pid})`);
     fs.writeFileSync(lock, String(process.pid));
   }
   try {
@@ -143,11 +161,13 @@ export function gitInit(dir: string) {
   }
 }
 
-export function gitCommit(dir: string, message: string): boolean {
-  git(dir, ['add', '-A']);
-  const status = git(dir, ['status', '--porcelain']);
+/** paths를 주면 그 경로만 커밋한다 */
+export function gitCommit(dir: string, message: string, paths: string[] = []): boolean {
+  const spec = paths.length ? ['--', ...paths] : [];
+  git(dir, ['add', '-A', ...spec]);
+  const status = git(dir, ['status', '--porcelain', ...spec]);
   if (!status.trim()) return false;
-  git(dir, ['-c', 'user.name=info-pipeline', '-c', 'user.email=pipeline@localhost', 'commit', '-q', '-m', message]);
+  git(dir, ['-c', 'user.name=info-pipeline', '-c', 'user.email=pipeline@localhost', 'commit', '-q', '-m', message, ...spec]);
   if (config.gitPush) {
     try {
       git(dir, ['push', '-q']);
@@ -158,12 +178,38 @@ export function gitCommit(dir: string, message: string): boolean {
   return true;
 }
 
+// 사람이 승인한 대화 노트(conversation-knowledge.ts의 review)는 커밋 전이어도 되돌리지 않는다
+const CONVERSATIONS = 'notes/conversations';
+const KEEP_CONVERSATIONS = `:(exclude)${CONVERSATIONS}`;
+
 /** verify 실패 시 마지막 commit으로 되돌림 */
-export function gitRevert(dir: string) {
-  try {
-    git(dir, ['checkout', '-q', 'HEAD', '--', 'notes', 'topics']);
-  } catch {}
-  git(dir, ['clean', '-q', '-fd', '--', 'notes', 'topics']);
+export function gitRevert(dir: string, paths = ['notes', 'topics']) {
+  // 아직 커밋된 파일이 없는 경로는 checkout이 실패하므로 경로마다 따로 되돌린다
+  for (const p of paths) {
+    try {
+      git(dir, ['checkout', '-q', 'HEAD', '--', p, KEEP_CONVERSATIONS]);
+    } catch {}
+  }
+  git(dir, ['clean', '-q', '-fd', '--', ...paths, KEEP_CONVERSATIONS]);
+}
+
+/**
+ * 중간에 끊긴 단계가 남긴 커밋 안 된 변경을 정리한다. 단계 시작 전에 잠금 안에서 부른다.
+ * 대기열 상태는 커밋 뒤에만 바뀌므로, 커밋 안 된 raw/notes/topics는 다시 만들어진다.
+ * 승인된 대화 노트는 지우지 않고 먼저 커밋한다. self/ 등 사람이 고치는 경로는 건드리지 않는다.
+ * 되돌린 경로 목록을 돌려준다.
+ */
+export function recoverInterrupted(dir: string): string[] {
+  if (!fs.existsSync(path.join(dir, '.git'))) return [];
+  if (fs.existsSync(path.join(dir, CONVERSATIONS))) gitCommit(dir, 'conversation: 승인된 대화 노트', [CONVERSATIONS]);
+  const paths = ['raw', 'notes', 'topics'];
+  // -z: 한글 경로를 escape하지 않고 그대로 받는다
+  const dirty = git(dir, ['status', '--porcelain', '-z', '--untracked-files=all', '--', ...paths, KEEP_CONVERSATIONS])
+    .split('\0')
+    .filter(Boolean)
+    .map((l) => l.slice(3));
+  if (dirty.length) gitRevert(dir, paths);
+  return dirty;
 }
 
 export const relK = (p: string) => path.relative(config.knowledgeDir, p);
