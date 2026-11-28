@@ -27,57 +27,55 @@
 | `b7e3b80` | 재시작 안정성: 끊긴 단계의 미커밋 파일을 다음 단계가 되돌림(`recoverInterrupted`), 재부팅 뒤 PID 재사용 잠금 정리, 시작 시 밀린 증류 처리. **기존 버그 2개**: `initKnowledge`가 `git add -A`로 끊긴 작업까지 커밋, `gitRevert`가 승인된 대화 노트를 지움 | 재시작 후 첫 단계에서 끊긴 파일이 있으면 정리하고 ♻️ 알림 |
 | `7f93019` | `doctor` / `backup` / `restore`, `STATE_DIR`, `scripts/setup.sh [백업]` (`setup-macmini.sh`는 호환용) | `STATE_DIR` 기본값이 기존과 같은 `data/`라 옮길 것 없음 |
 | `5b2ae1f` | Ollama 모델이 없을 때(404) 재시도 없이 다음 프로바이더로, `ollama pull` 안내 | 없음(모델이 있으면 동작 동일) |
+| PR #3 | 진입점을 텔레그램 봇 → Grok 커스텀 커넥터(MCP)로(D19·D14b). ntfy 알림, 웹 UI 파일 수집, MCP 토큰 필수, 공개 주소 검사를 실제 연결에 묶음(검사 프록시·guardedFetch), 웹 UI XSS 차단 | 3절대로 설치·설정함 |
 
 자세한 설계는 `CLAUDE.md`(Architecture·Portability), README(다시 시작·옮기기), PLAN D18.
 
-## 3. 맥미니에서 할 일 (순서대로)
+## 3. 맥미니 상태 (2026-11-28 설치 완료)
 
-### 3-1. 코드 반영
+노트북 T3 스레드에서 SSH로 확인해 보니 맥미니에는 파이프라인이 **설치되어 있지 않았다**(저장소·launchd·Homebrew·Chrome·Ollama 없음). 그날 처음부터 설치했다. 예전 기기의 git 밖 상태(대기열·대화 후보)는 백업이 없어 옮기지 못했고, 대기열은 비어서 시작한다.
+
+### 3-1. 된 것
+- Homebrew, poppler(`pdftotext`), Ollama(`bge-m3`, `qwen3:14b`), Google Chrome 설치. `brew services`로 Ollama 상시 실행
+- `gh` 로그인, `~/Projects/info-processing`에 `main`(PR #3 병합본) clone, `npm ci`, 맥미니에서 `npm test` 통과
+- `data/knowledge` ← GitHub `knowledge`, `data/assets` ← GitHub `assets-2026`. 색인 재생성(문서 약 1,960)
+- `.env`: `GIT_PUSH=1`, ntfy 토픽·토큰, `MCP_PUBLIC_URL`(Funnel 주소), `LLM_REFLECT_ORDER=claude,codex`(Claude Code 로그인 전까지 codex가 대신)
+- launchd 서비스 등록·실행. ntfy 테스트 알림 전송(HTTP 200)
+- Tailscale: **웹 UI는 tailnet 전용 `https://<맥미니>:4321`**(443은 같은 맥미니의 다른 서비스가 쓰고 있어서 README 예시와 다르다), **MCP는 Funnel `https://<맥미니>:8443/mcp`**
+- 공개 인터넷에서 확인: MCP는 토큰 없거나 틀리면 401, 그 밖의 경로는 404, 웹 UI(:4321)와 443은 닿지 않음
+- `doctor`: 문제 0건
+
+### 3-2. 사람이 할 일
+- [ ] **MCP 토큰**: tailnet 기기 브라우저로 웹 UI `/ops` → "새 토큰 생성·복사". 서비스 재시작 없이 바로 적용된다
+- [ ] **Grok 지식 봇**: 회사 도구(Slack·Linear·캘린더) 없이 **이 파이프라인 MCP 커넥터 하나만** 붙인 전용 봇(프로젝트)을 만든다. 하는 일은 URL·메모 수집, 지식 검색, 대화 지식 후보 검토. 후보 승인(`review_knowledge_candidate`)은 사람이 확인한 뒤에만 한다. 등록 방법은 README "Grok 연결"
+- [ ] **X·LinkedIn 로그인**: 맥미니 화면(또는 화면 공유)에서 `npm run login`
+- [ ] **Claude Code 로그인**: 맥미니에서 `claude` 실행 → `/login`. 끝나면 `.env`의 `LLM_REFLECT_ORDER`를 `claude`로 되돌려도 된다
+- [ ] (선택) agy 설치·로그인. 없으면 분류는 Ollama, 증류는 codex가 맡는다
+- [ ] (선택) Imgur: README "Imgur 연결"
+- [ ] FileVault와 자동 로그인 중 선택(4절). FileVault가 켜져 있어 재부팅하면 로그인 전까지 서비스가 멈춘다. 계획된 재시작은 `sudo fdesetup authrestart`
+- [ ] 노트북 Claude Code의 MCP 주소를 Funnel 주소(:8443)로 등록. 노트북 `.env`는 시험용 경로, ntfy 비움, `GIT_PUSH=0`
+
+### 3-3. 코드 반영 (이후)
 ```bash
-cd <저장소>
+cd ~/Projects/info-processing
 git pull --ff-only && npm ci
 launchctl kickstart -k gui/$(id -u)/com.hm.info-pipeline
-npm run cli -- doctor     # ❌·⚠️ 항목을 아래에서 처리
-npm run cli -- verify     # 아래 3-2 참고
+npm run cli -- doctor
 ```
-아직 launchd에 등록되지 않았다면 `./scripts/setup.sh`(의존성·Ollama 모델·초기화·launchd·doctor까지 한 번에).
 
-### 3-2. 기존 데이터 점검
-`b7e3b80` 이전의 `initKnowledge` 버그 때문에, 중간에 끊긴 증류가 남긴 **반쯤 쓴 노트가 이미 커밋돼 있을 수 있다**(노트북 시험 데이터에서 실제로 재현됨). `verify`에 `type 누락`·`title 누락`이 나오면 해당 커밋과 파일을 확인하고 사람이 판단해 정리한다. 자동으로 지우지 않는다.
-
-### 3-3. 24시간 운영 설정
-- [ ] 절전 끄기·정전 후 자동 켜짐: `sudo pmset -a sleep 0 disksleep 0 && sudo pmset -a autorestart 1`
-- [ ] **자동 로그인**: 서비스는 사용자 세션의 LaunchAgent라 재부팅 후 로그인 화면에 멈추면 시작되지 않는다. 시스템 설정 → 사용자 및 그룹 → 자동 로그인.
-  - FileVault가 켜져 있으면 자동 로그인이 안 된다. 끌지 말지는 **사용자 결정 대기**. 계획된 재시작은 `sudo fdesetup authrestart`.
-- [ ] GitHub 백업: `./scripts/connect-github.sh`, `.env`의 `GIT_PUSH=1`. git 밖 상태는 가끔 `npm run cli -- backup`.
-- [ ] 원격 접근: 웹 UI는 `tailscale serve --bg 4321`(tailnet 전용).
-- [ ] **Grok 진입점(D19·D14b)**: 텔레그램 봇은 없어졌다. 반영 후 순서대로.
-  1. `npm ci`(grammy 제거) → 서비스 재시작.
-  2. `.env`에서 `TELEGRAM_*` 줄 삭제, `NTFY_TOPIC`·`NTFY_TOKEN` 추가(README "알림").
-  3. `/ops`에서 MCP 토큰 생성(**토큰이 없으면 MCP HTTP는 전부 거부**).
-  4. `tailscale funnel --bg --https=8443 4322`, 예전 `tailscale serve --https=9446` 정리, `.env`의 `MCP_PUBLIC_URL`을 8443 주소로.
-  5. grok.com/connectors에 등록(README "Grok 연결"). 헤더를 못 넣으면 주소 끝에 토큰.
-  6. 노트북 Claude Code의 MCP 등록 주소도 8443으로 바꾼다.
-  7. `npm run cli -- doctor`.
-- [ ] 로그인: `npm run login`(X·LinkedIn), agy·codex·claude 각각 한 번 실행.
-- [ ] 마지막에 `npm run cli -- doctor`가 ❌ 0건인지 확인.
-
-### 3-4. 노트북 쪽 (맥미니 설정 후)
-- [ ] 노트북 Claude Code에 맥미니 MCP 등록(README "MCP 연결"). knowledge-first 정책 검색이 이 경로로 동작한다.
-- [ ] 노트북 `.env`는 시험용 경로, ntfy 비움, `GIT_PUSH=0`.
+### 3-4. 기존 데이터 점검
+`b7e3b80` 이전의 `initKnowledge` 버그 때문에, 중간에 끊긴 증류가 남긴 **반쯤 쓴 노트가 이미 커밋돼 있을 수 있다**. `npm run cli -- verify`에 `type 누락`·`title 누락`이 나오면 해당 커밋과 파일을 확인하고 사람이 판단해 정리한다. 자동으로 지우지 않는다.
 
 ## 4. 결정 대기 (제안만 됨, 구현 안 함)
 1. **`scripts/deploy.sh`**: 맥미니에서 pull → CI 통과 확인 → `npm ci` → 재시작 → `doctor`를 한 번에.
 2. **운영 기기 표시**: `.env`에 `PIPELINE_ROLE=production`이 없으면 `serve`·`setup.sh`가 거부. 노트북에서 실수로 운영 서비스를 띄우는 것을 막는다.
 3. **`.env.development.example`**: 노트북용 개발 설정 예시. `.env*` 파일이라 만들기 전에 사람에게 묻는다(상위 폴더 `TEAM.md` 규칙).
-4. FileVault와 자동 로그인 중 무엇을 택할지(3-3).
+4. FileVault와 자동 로그인 중 무엇을 택할지(3-2).
 
 ## 5. 확인 못 한 것
-- 맥미니 실제 운영 상태: 노트북에서 맥미니에 접근할 경로가 없었다. 위 3절로 확인한다.
-- 의존성 업데이트 후 웹 UI·MCP는 노트북의 임시 데이터로만 확인했다(정상).
-- `setup.sh` 자체는 노트북에서 실행하지 않았다(모델 다운로드·launchd 등록 때문). 문법 검사와 단계별 명령만 확인.
-- Grok 커넥터 실제 등록(Funnel 8443 포트, 주소 끝 토큰 방식은 xAI 문서에 없음), ntfy 실제 수신, Imgur 업로드, PDF(`pdftotext`), X·LinkedIn 로그인 수집은 이번에 시험하지 않았다.
-- 노트북에서는 Ollama `qwen3:14b`(분류)·`bge-m3`(임베딩)으로 로컬 분류와 의미 검색이 동작함을 확인했다.
+- Grok 커넥터 실제 등록(Funnel 8443 포트, 주소 끝 토큰 방식은 xAI 문서에 없음)과 Grok에서 `capture_url` → 수집 → 증류까지의 전체 흐름
+- 맥미니에서의 실제 수집(X·LinkedIn 로그인 전), PDF 수집, Imgur 업로드
+- ntfy는 전송 응답(200)까지만 확인. 휴대폰 수신은 사람이 확인
 
 ## 6. 참고: T3 Code로 여러 기기를 다룰 때 (2026-11-28 조사)
 - 스레드는 시작한 기기에 묶인다. 한 스레드가 여러 기기에서 명령을 실행하지 않는다. 그 기기가 켜져 있어야 한다.
