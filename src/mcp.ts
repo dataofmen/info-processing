@@ -130,6 +130,37 @@ export function tokenMatches(given: string | undefined): boolean {
 }
 
 /**
+ * 공개 엔드포인트라 요청이 실제로 닿았는지 로그로 보이게 한다.
+ * JSON-RPC 메서드와 도구 이름만 남긴다. 인자(URL·메모·검색어)와 토큰은 남기지 않는다.
+ */
+export async function describeRpc(req: Request): Promise<string> {
+  const clean = (v: unknown) => String(v ?? '?').replace(/[^\w/.:-]/g, '?').slice(0, 60);
+  try {
+    const body = await req.clone().json();
+    return (Array.isArray(body) ? body : [body])
+      .filter((m) => !String(m?.method ?? '').startsWith('notifications/'))
+      .map((m) => (m?.method === 'tools/call' ? `tools/call ${clean(m.params?.name)}` : clean(m?.method)))
+      .join(', ');
+  } catch {
+    return req.method;
+  }
+}
+
+const clean = (v: unknown) => String(v ?? '-').replace(/[^\w/.:() -]/g, '?').slice(0, 40);
+
+// 토큰 없는 요청은 공개 인터넷의 스캐너일 수 있어 1분에 한 줄로 모아 남긴다
+let rejected = 0;
+let rejectTimer: NodeJS.Timeout | null = null;
+function noteRejected() {
+  rejected++;
+  rejectTimer ||= setTimeout(() => {
+    log(`MCP 거부(토큰 없음·불일치) ${rejected}건 / 1분`);
+    rejected = 0;
+    rejectTimer = null;
+  }, 60_000).unref();
+}
+
+/**
  * MCP over HTTP. 공개 인터넷(Tailscale Funnel → Grok 커넥터)에 열리므로 토큰이 반드시 있어야 한다.
  *  - Authorization: Bearer <MCP_TOKEN>  (Claude Code 등)
  *  - /mcp/<MCP_TOKEN>                   (고정 헤더를 보내지 못하는 커넥터용)
@@ -137,19 +168,21 @@ export function tokenMatches(given: string | undefined): boolean {
  */
 export function mcpHttp() {
   const app = new Hono();
-  const handle = async (req: Request) => {
+  const handle = async (req: Request, via: string) => {
+    const what = await describeRpc(req);
+    if (what) log(`MCP ${what} (${via}, ${clean(req.headers.get('user-agent'))})`);
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await buildServer().connect(transport);
     return transport.handleRequest(req);
   };
   app.all('/mcp', async (c) => {
     const auth = c.req.header('authorization');
-    if (!tokenMatches(auth?.startsWith('Bearer ') ? auth.slice(7) : undefined)) return c.text(config.mcpToken ? 'unauthorized' : 'MCP_TOKEN not set', 401);
-    return handle(c.req.raw);
+    if (!tokenMatches(auth?.startsWith('Bearer ') ? auth.slice(7) : undefined)) return (noteRejected(), c.text(config.mcpToken ? 'unauthorized' : 'MCP_TOKEN not set', 401));
+    return handle(c.req.raw, '헤더');
   });
   app.all('/mcp/:token', async (c) => {
-    if (!tokenMatches(c.req.param('token'))) return c.text(config.mcpToken ? 'unauthorized' : 'MCP_TOKEN not set', 401);
-    return handle(c.req.raw);
+    if (!tokenMatches(c.req.param('token'))) return (noteRejected(), c.text(config.mcpToken ? 'unauthorized' : 'MCP_TOKEN not set', 401));
+    return handle(c.req.raw, '주소 토큰');
   });
   app.all('*', (c) => c.text('not found', 404));
   if (!config.mcpToken) log('⚠️ MCP_TOKEN 없음 → MCP(HTTP)는 모든 요청을 거부합니다. 웹 UI 운영 화면에서 토큰을 만드세요.');

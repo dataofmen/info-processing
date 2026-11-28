@@ -50,6 +50,13 @@ const capture = (retryWaiting = false) =>
   });
 const process_ = () => stage('process', async () => ((await runProcess()) ? buildIndex() : 0));
 const reflect = () => stage('reflect', async () => ((await runReflect()) ? buildIndex() : 0));
+const backupDaily = () =>
+  stage('backup', async () => {
+    const { dailyBackup } = await import('./backup.ts');
+    const r = dailyBackup();
+    log(`자동 백업: ${r.out}${r.removed.length ? ` · 오래된 백업 ${r.removed.length}개 정리` : ''}`);
+    if (r.warnings.length) await notify(`🗄️ 자동 백업 경고\n${r.warnings.join('\n')}`);
+  });
 
 async function health() {
   const c = Q.counts();
@@ -84,6 +91,7 @@ async function serve() {
     ['process-evening', '19:00', process_],
     ['process-night', '02:00', process_],
     ['reflect', '03:30', reflect],
+    ['backup', '05:00', backupDaily],
     ['health', '08:00', health],
     ['ops-snapshot', '08:05', async () => { saveOpsSnapshot(3); }],
     ['retry-login', '08:10', () => capture(true)],

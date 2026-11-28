@@ -39,7 +39,7 @@ const isEmptyDir = (p: string) => !fs.existsSync(p) || fs.readdirSync(p).filter(
 
 export function backup(opts: { out?: string; withAssets?: boolean } = {}) {
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '').replace('T', '-');
-  const out = path.resolve(opts.out || path.join(config.stateDir, 'backups', `info-state-${stamp}.tar.gz`));
+  const out = path.resolve(opts.out || path.join(config.backupDir, `info-state-${stamp}.tar.gz`));
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'info-backup-'));
   const warnings: string[] = [];
   try {
@@ -73,6 +73,29 @@ export function backup(opts: { out?: string; withAssets?: boolean } = {}) {
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+const AUTO = /^info-state-\d{8}-\d{6}\.tar\.gz$/;
+
+/** 자동 백업 파일(info-state-YYYYMMDD-HHMMSS.tar.gz)을 최근 것부터 keep개만 남긴다. 다른 파일은 건드리지 않는다 */
+export function pruneBackups(dir: string, keep: number): string[] {
+  if (!fs.existsSync(dir)) return [];
+  const old = fs.readdirSync(dir).filter((f) => AUTO.test(f)).sort().reverse().slice(keep);
+  for (const f of old) fs.rmSync(path.join(dir, f), { force: true });
+  return old;
+}
+
+/** 가장 최근 자동 백업(없으면 null) */
+export function latestBackup(dir = config.backupDir): { file: string; at: Date } | null {
+  if (!fs.existsSync(dir)) return null;
+  const f = fs.readdirSync(dir).filter((x) => AUTO.test(x)).sort().pop();
+  return f ? { file: path.join(dir, f), at: fs.statSync(path.join(dir, f)).mtime } : null;
+}
+
+/** 일정용: 새로 하나 만들고 오래된 것을 지운다 */
+export function dailyBackup() {
+  const r = backup();
+  return { ...r, removed: pruneBackups(config.backupDir, config.backupKeep) };
 }
 
 export function restore(file: string, opts: { force?: boolean } = {}) {
