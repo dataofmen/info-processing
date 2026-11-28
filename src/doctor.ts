@@ -93,7 +93,7 @@ async function tools(): Promise<Check[]> {
   }
   const chrome = os.platform() === 'darwin' ? fs.existsSync('/Applications/Google Chrome.app') : has('google-chrome') || has('google-chrome-stable');
   out.push(chrome ? { level: 'ok', name: 'Chrome', detail: '있음' } : { level: 'fail', name: 'Chrome', detail: '없음 — 웹 수집 불가', fix: 'Google Chrome 설치' });
-  out.push(fs.existsSync(config.browserProfile) ? { level: 'ok', name: '브라우저 프로필', detail: '있음' } : { level: 'warn', name: '브라우저 프로필', detail: '없음 — X·LinkedIn 로그인 필요', fix: 'npm run login' });
+  out.push(fs.existsSync(config.browserProfile) ? { level: 'ok', name: '브라우저 프로필', detail: '있음' } : { level: 'warn', name: '브라우저 프로필', detail: '없음 — X 로그인 필요', fix: 'npm run login (LinkedIn도 쓰면 -- --linkedin)' });
   out.push(has('pdftotext') && has('pdfinfo') ? { level: 'ok', name: 'pdftotext', detail: '있음' } : { level: 'warn', name: 'pdftotext', detail: '없음 — PDF 수집 불가', fix: 'brew install poppler' });
   return out;
 }

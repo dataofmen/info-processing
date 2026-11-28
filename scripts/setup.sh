@@ -53,7 +53,7 @@ cat <<'MSG'
 
 == 사람이 할 일 (한 번씩, 위 점검에서 ❌·⚠️ 인 것부터)
  a. 상시 실행 기기라면 절전 끄기: sudo pmset -a sleep 0 disksleep 0 && sudo pmset -a autorestart 1
- b. 자동화 브라우저 로그인:        npm run login   (X·LinkedIn 로그인 후 창 닫기. 로그인은 백업으로 옮겨지지 않음)
+ b. 자동화 브라우저 로그인:        npm run login   (X 로그인 후 창 닫기. LinkedIn은 -- --linkedin. 로그인은 백업으로 옮겨지지 않음)
  c. .env 채우기:                  NTFY_TOPIC, NTFY_TOKEN, MCP_PUBLIC_URL (MCP_TOKEN은 웹 UI /ops에서 생성)
     원격 접근:                     tailscale serve --bg 4321               (웹 UI, tailnet 전용)
     Grok 연결:                     tailscale funnel --bg --https=8443 4322 (MCP만 공개) → README의 "Grok 연결"
