@@ -87,3 +87,17 @@ test('doctor reports secrets as set without printing their values', () => {
   for (const v of Object.values(secret)) assert.ok(!out.includes(v), `doctor printed a secret value`);
   assert.match(out, /knowledge 저장소: main@/);
 });
+
+test('daily backups keep only the newest N auto files and leave other files alone', async () => {
+  const { pruneBackups, latestBackup } = await import('../src/backup.ts');
+  const dir = path.join(tmp, 'auto-backups');
+  fs.mkdirSync(dir, { recursive: true });
+  const names = ['20261120-050000', '20261121-050000', '20261122-050000', '20261123-050000'].map((s) => `info-state-${s}.tar.gz`);
+  for (const n of names) fs.writeFileSync(path.join(dir, n), 'x');
+  fs.writeFileSync(path.join(dir, 'manual.tar.gz'), 'keep me');
+  assert.deepEqual(pruneBackups(dir, 2).sort(), names.slice(0, 2));
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['info-state-20261122-050000.tar.gz', 'info-state-20261123-050000.tar.gz', 'manual.tar.gz']);
+  assert.equal(path.basename(latestBackup(dir).file), 'info-state-20261123-050000.tar.gz');
+  assert.equal(latestBackup(path.join(tmp, 'nope')), null);
+  assert.deepEqual(pruneBackups(path.join(tmp, 'nope'), 2), []);
+});

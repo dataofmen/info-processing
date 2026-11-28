@@ -39,7 +39,7 @@ const { assertPublicUrl, assertPublicHost, BlockedUrlError, ipBlocked, guardedFe
 const { guardProxy } = await import('../src/capture/guard-proxy.ts');
 const Q = await import('../src/queue.ts');
 const { config } = await import('../src/config.ts');
-const { mcpHttp } = await import('../src/mcp.ts');
+const { mcpHttp, describeRpc } = await import('../src/mcp.ts');
 const { toHtml, safeHref, app } = await import('../src/web/server.ts');
 const { notify } = await import('../src/notify.ts');
 const mcp = mcpHttp();
@@ -160,6 +160,35 @@ test('MCP over HTTP rejects everything while MCP_TOKEN is empty', async () => {
   assert.equal((await call('/mcp')).status, 401);
   assert.equal((await call('/mcp', { authorization: 'Bearer ' })).status, 401);
   assert.equal((await call('/mcp/')).status, 404);
+});
+
+test('MCP requests are logged by method and tool name only, never args or token', async () => {
+  const rpc = (body) => new Request('http://x/mcp', { method: 'POST', body: JSON.stringify(body) });
+  assert.equal(await describeRpc(rpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'capture_url', arguments: { url: 'https://secret.example/a', memo: 'private memo' } } })), 'tools/call capture_url');
+  assert.equal(await describeRpc(rpc([{ method: 'initialize' }, { method: 'notifications/initialized' }, { method: 'tools/list' }])), 'initialize, tools/list');
+  assert.equal(await describeRpc(rpc({ method: 'tools/call', params: { name: 'x\ninjected' } })), 'tools/call x?injected');
+  assert.equal(await describeRpc(new Request('http://x/mcp', { method: 'POST', body: 'not json' })), 'POST');
+
+  const token = 'c'.repeat(48);
+  config.mcpToken = token;
+  const lines = [];
+  const orig = console.error;
+  console.error = (...a) => lines.push(a.join(' '));
+  try {
+    const r = await fetch(`http://127.0.0.1:${config.mcpPort}/mcp/${token}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'user-agent': 'GrokTest/1.0' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search', arguments: { query: '아무도 몰라야 할 검색어' } } }),
+    });
+    await r.text();
+  } finally {
+    console.error = orig;
+    config.mcpToken = '';
+  }
+  const out = lines.join('\n');
+  assert.match(out, /MCP tools\/call search \(주소 토큰, GrokTest\/1\.0\)/);
+  assert.ok(!out.includes(token), 'token must not be logged');
+  assert.ok(!out.includes('아무도 몰라야 할 검색어'), 'arguments must not be logged');
 });
 
 test('MCP over HTTP accepts the token as a Bearer header or as the last path segment', async () => {

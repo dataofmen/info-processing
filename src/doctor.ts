@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { config } from './config.ts';
 import * as Q from './queue.ts';
 import { lockHeld, repoInfo } from './util.ts';
+import { latestBackup } from './backup.ts';
 
 export type Level = 'ok' | 'warn' | 'fail';
 export type Check = { level: Level; name: string; detail: string; fix?: string };
@@ -67,6 +68,17 @@ function state(): Check[] {
   if (c.failed) out.push({ level: 'warn', name: '실패 항목', detail: `${c.failed}건`, fix: 'npm run cli -- retry' });
   const missing = Q.all().filter((i) => i.status === 'queued' && i.file && !fs.existsSync(i.file));
   if (missing.length) out.push({ level: 'fail', name: '업로드 파일', detail: `대기열이 가리키는 파일 ${missing.length}개 없음`, fix: '백업에서 restore 하거나, 해당 대기열 항목(data/queue/<id>.json)을 지운 뒤 웹 UI 파일 수집으로 다시 올리기(항목이 남아 있으면 같은 내용은 중복으로 처리된다)' });
+  {
+    const b = latestBackup();
+    const days = b ? (Date.now() - b.at.getTime()) / 86400000 : Infinity;
+    out.push(
+      !b
+        ? { level: 'warn', name: '자동 백업', detail: `없음 (${config.backupDir})`, fix: '서비스(serve)가 매일 05:00에 만든다. 지금 만들려면 npm run cli -- backup' }
+        : days > 2
+          ? { level: 'warn', name: '자동 백업', detail: `마지막 ${Math.floor(days)}일 전`, fix: 'serve 로그의 backup 오류 확인' }
+          : { level: 'ok', name: '자동 백업', detail: `${b.at.toLocaleString('sv')} · ${config.backupDir}` },
+    );
+  }
   out.push(fs.existsSync(config.indexDb) ? { level: 'ok', name: '색인', detail: 'index.db 있음' } : { level: 'warn', name: '색인', detail: '없음', fix: 'npm run cli -- index (serve 시작 때도 만든다)' });
   return out;
 }

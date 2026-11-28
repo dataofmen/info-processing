@@ -17,6 +17,9 @@ export const config = {
   browserProfile: p(env.BROWSER_PROFILE, 'data/browser-profile'),
   indexDb: p(env.INDEX_DB, 'data/index.db'),
   queueDir: p(env.QUEUE_DIR, path.join(stateDir, 'queue')),
+  /** 매일 자동 백업을 둘 곳. 다른 기기로 동기화되는 폴더(iCloud Drive 등)를 가리키면 기기를 잃어도 남는다 */
+  backupDir: p(env.BACKUP_DIR, path.join(stateDir, 'backups')),
+  backupKeep: Math.max(1, Number(env.BACKUP_KEEP || 14)),
   host: env.HOST || '127.0.0.1',
   webPort: Number(env.WEB_PORT || 4321),
   mcpPort: Number(env.MCP_PORT || 4322),
