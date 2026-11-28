@@ -1,6 +1,7 @@
 import { chromium, type BrowserContext, type Page } from 'playwright-core';
 import { config } from '../config.ts';
 import { ensureDir, log } from '../util.ts';
+import { BlockedUrlError, assertPublicHost } from '../url-guard.ts';
 
 export class LoginRequired extends Error {
   platform: string;
@@ -70,6 +71,7 @@ export async function render(url: string, platform: string): Promise<Rendered> {
     const contentType = resp?.headers()['content-type'] || '';
     await settle(page);
     const finalUrl = page.url();
+    await assertPublicHost(finalUrl); // 리다이렉트로 내부 주소에 닿았으면 버린다
     const wall = LOGIN_WALL[platform];
     if (wall && wall.test(finalUrl)) throw new LoginRequired(platform);
     if (PUBLIC_ONLY[platform]?.test(finalUrl)) throw new Error(`${platform}: 로그인해야 보이는 글(비공개·제한된 글일 수 있음)`);
@@ -87,10 +89,16 @@ export async function render(url: string, platform: string): Promise<Rendered> {
 
 /** 쿠키가 필요한 이미지·PDF를 브라우저 세션으로 받는다 */
 export async function download(url: string): Promise<{ buf: Buffer; type: string }> {
+  await assertPublicHost(url);
   try {
     const r = await fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/140 Safari/537.36' } });
-    if (r.ok) return { buf: Buffer.from(await r.arrayBuffer()), type: r.headers.get('content-type') || '' };
-  } catch {}
+    if (r.ok) {
+      await assertPublicHost(r.url); // 리다이렉트 뒤 최종 주소
+      return { buf: Buffer.from(await r.arrayBuffer()), type: r.headers.get('content-type') || '' };
+    }
+  } catch (e) {
+    if (e instanceof BlockedUrlError) throw e;
+  }
   const c = await context();
   const r = await c.request.get(url, { timeout: 30000 });
   if (!r.ok()) throw new Error(`다운로드 실패 ${r.status()} ${url}`);

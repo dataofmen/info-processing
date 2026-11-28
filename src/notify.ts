@@ -1,18 +1,23 @@
 import { config } from './config.ts';
 import { log } from './util.ts';
 
-/** 텔레그램 Bot API로 직접 보낸다(봇 프로세스와 무관하게 파이프라인 어디서든) */
-export async function notify(text: string, chatId?: number | string) {
-  const targets = chatId ? [String(chatId)] : config.telegramAllowed;
-  if (!config.telegramToken || !targets.length) {
+/**
+ * ntfy로 휴대폰에 푸시한다(파이프라인 어디서든). 토픽이 없으면 로그에만 남긴다.
+ * ntfy.sh 공개 서버의 토픽은 이름만 알면 누구나 읽으므로, 추측하기 어려운 토픽 + 액세스 토큰을 쓴다.
+ */
+export async function notify(text: string) {
+  const { url, topic, token } = config.ntfy;
+  if (!topic) {
     log('[알림]', text.replace(/\n/g, ' | '));
     return;
   }
-  for (const id of targets) {
-    await fetch(`https://api.telegram.org/bot${config.telegramToken}/sendMessage`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chat_id: id, text, disable_web_page_preview: true }),
-    }).catch((e) => log('텔레그램 전송 실패', e.message));
+  // HTTP 헤더에는 ASCII만 들어가므로 한국어 내용은 본문으로만 보낸다
+  const headers: Record<string, string> = { 'content-type': 'text/plain; charset=utf-8', title: 'info-pipeline' };
+  if (token) headers.authorization = `Bearer ${token}`;
+  try {
+    const r = await fetch(`${url}/${encodeURIComponent(topic)}`, { method: 'POST', headers, body: text, signal: AbortSignal.timeout(10000) });
+    if (!r.ok) log('ntfy 전송 실패', r.status);
+  } catch (e: any) {
+    log('ntfy 전송 실패', e.message);
   }
 }

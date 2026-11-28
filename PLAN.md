@@ -1,12 +1,12 @@
 # Info Processing — 계획 (v1, 2026-09-29)
 
 ## 한 줄
-어느 기기에서든 텔레그램으로 URL을 보내면, 맥미니가 원문을 그대로 저장하고 AI가 증류해 주제별 지식으로 엮는다. 사람은 웹 UI로, AI는 MCP로 꺼내 쓴다.
+어느 기기에서든 Grok에게 URL을 주며 저장해 달라고 하면(MCP 커넥터), 맥미니가 원문을 그대로 저장하고 AI가 증류해 주제별 지식으로 엮는다. 사람은 웹 UI로, AI는 MCP로 꺼내 쓴다.
 
 ## 해결하려는 실패 3가지
 | 실패 원인 | 해법 |
 |---|---|
-| 1. 기기·환경에 구속 | 기기에서 하는 일은 "텔레그램에 URL 보내기" 하나. 나머지는 맥미니가 한다. |
+| 1. 기기·환경에 구속 | 기기에서 하는 일은 "Grok에게 URL 주기" 하나. 나머지는 맥미니가 한다. |
 | 2. 원문 클리핑 품질 | Obsidian Web Clipper의 추출 엔진 Defuddle을 맥미니의 로그인된 브라우저(Playwright)에서 실행. |
 | 3. 로컬 프로그램·저장소 구속 | 정본은 GitHub의 plain Markdown. DB·UI는 파생물이라 지워도 재색인으로 복원. |
 
@@ -16,7 +16,7 @@
 | D1 | 공개 웹 글·PDF만 넣는다. 사내 정보 금지 | 보안 경계. 외부 모델 사용 가능 조건 |
 | D2 | 정본 = GitHub 비공개 `knowledge` 저장소. Obsidian은 선택 뷰어 | 기기 독립 |
 | D3 | git 쓰기 주체는 맥미니 파이프라인 하나 | 충돌 원천 차단 |
-| D4 | 진입점 = 텔레그램 봇(URL·파일·`!`·메모). 무료 | 설치·동기화 불필요 |
+| D4 | ~~진입점 = 텔레그램 봇(URL·파일·`!`·메모)~~ → D19로 대체 | 설치·동기화 불필요 |
 | D5 | 추출 = Playwright(자동화 전용 Chrome 프로필, 본인 계정 로그인) + Defuddle. **Threads는 로그인 없이 공개 글만**(2026-10-02: 맥미니에서 로그인 실패, 비로그인으로 실제 글 추출 확인) | 로그인 필요한 글도 원문 그대로 |
 | D6 | 3층 구조: `raw/`(불변) → `notes/`(출처·원자 노트) → `topics/`(MOC, 자동 갱신) | 증류 + 연결 |
 | D7 | 증류 방법론 = arscontexta의 6R(reduce/reflect/reweave/verify). **플러그인 자체는 실행하지 않고 방법론을 코드로 구현**(2026-09-29 정정). LLM은 JSON만 반환, 파일 쓰기·검증은 코드 | 플러그인은 대화형 세션 전제라 무인 실행·다중 프로바이더와 맞지 않음. 모델이 파일을 직접 못 건드리게 해 안정성 확보 |
@@ -27,11 +27,13 @@
 | D12 | 파생 색인 `index.db`(SQLite, FTS5 trigram + 링크 + 임베딩)가 MCP·웹 UI를 함께 받침 | DB 허용, 재생성 가능 |
 | D13 | 웹 UI = 읽기 전용 자체 앱(노트·역링크·로컬 그래프·MOC·검색·운영 화면). 언제든 Quartz로 교체 가능 | 단일 작성자 원칙, 의미 검색·운영 화면 필요 |
 | D14 | MCP 1차부터. 쓰기 도구는 `ops/` 대기열에만 넣는다. 접근은 Tailscale 전용 | 확장성, 두 번째 작성자 방지 |
-| D15 | 텔레그램 질의응답은 2차 | 봇 단순화 |
+| D15 | ~~텔레그램 질의응답은 2차~~ → D19로 해소(Grok 대화에서 검색·질의) | 봇 단순화 |
 | D14a | (2026-10-13) MCP 접근을 ChatGPT 한 곳에 한해 넓힌다: OpenAI Secure MCP Tunnel이 맥미니에서 MCP를 stdio로 띄워 중계. 공개 포트 없음, 이 경로는 토큰 없음(기기 내부 연결) | ChatGPT는 tailnet에 접근 불가·Bearer 토큰 미지원. 데이터는 공개 웹 글이라 D1 경계 안 |
 | D16 | 노트·주제는 한국어, 원문·인용은 원어, 용어집 `self/glossary.md` | 표기 일관성 |
 | D17 | 언어 TypeScript 하나(Node ≥22.13, 타입 스트리핑), `pipeline` 저장소는 `knowledge`와 분리 | Defuddle·Playwright·MCP SDK 모두 TS |
 | D18 | (2026-11-27) 기기에 묶이지 않게: git 밖 상태는 `STATE_DIR` 한 곳, `backup`/`restore`로 파일 하나에 옮기고 `doctor`로 점검. 끊긴 단계의 미커밋 파일은 다음 단계가 되돌린다 | 맥미니 교체·재설치·재부팅 때 손으로 복구하지 않기 위해 |
+| D19 | (2026-11-28) 진입점 = **Grok 커스텀 커넥터(MCP)**. 텔레그램 봇은 없앤다. Grok 대화에서 URL을 주면 `capture_url`(메모·깊게 포함)로 대기열에 넣는다. 파일(PDF·Web Clipper)은 웹 UI 업로드(tailnet 전용), 알림은 ntfy | 수집과 검색·질의를 한 대화에서. 봇 코드·토큰 관리 제거 |
+| D14b | (2026-11-28) D14를 넓힌다: MCP(HTTP)만 **Tailscale Funnel(:8443)로 공개 인터넷**에 연다(Grok 서버는 사설 주소 거부). 웹 UI는 tailnet 전용 유지. 조건: `MCP_TOKEN` 필수(없으면 전부 거부, Bearer 또는 `/mcp/<token>`), 수집 URL은 공개 `http(s)`만(로컬 파일·내부망·tailnet 거부, DNS·리다이렉트 뒤 재확인), 웹 UI 마크다운의 HTML·위험 스킴 무력화 | 공개 엔드포인트가 되면 프롬프트 인젝션으로 `.env`·내부 서비스·로그인 세션 페이지를 수집시키는 경로가 생긴다 |
 
 ## 실행 주체
 | 작업 | 1순위 | 대체 |
@@ -44,7 +46,7 @@
 
 ## 흐름
 ```
-텔레그램 URL ─▶ ops/queue ─▶ capture(Playwright+Defuddle) ─▶ raw/ + assets + Imgur ─▶ git
+Grok(MCP)·웹 URL ─▶ ops/queue ─▶ capture(Playwright+Defuddle) ─▶ raw/ + assets + Imgur ─▶ git
                                    ▼
                          triage ─▶ reduce ─▶ verify ─▶ git       (하루 3회)
                                    ▼
@@ -72,7 +74,7 @@ ops/image-map.json   이미지 대응표
 - 비밀값은 키체인/`.env`만. commit 전 비밀값 검사.
 
 ## 예외 기본값
-중복 URL은 정규화로 판정 · X 본인 스레드는 한 문서 · LinkedIn 접힌 본문 펼침(실패 시 부분 저장) · 동영상은 링크 · 원문 삭제돼도 보존 · 추출 실패 1회 재시도 후 수동 Web Clipper 파일 → 봇 · 큰 PDF는 URL · 봇은 본인 chat ID만.
+중복 URL은 정규화로 판정 · X 본인 스레드는 한 문서 · LinkedIn 접힌 본문 펼침(실패 시 부분 저장) · 동영상은 링크 · 원문 삭제돼도 보존 · 추출 실패 1회 재시도 후 수동 Web Clipper 파일 → 웹 UI 파일 수집 · 큰 PDF(50MB 초과)는 URL · 내부 주소 URL은 거부(재시도 없음).
 
 ## 단계와 합격 기준
 | 단계 | 합격 기준 |
@@ -87,7 +89,7 @@ ops/image-map.json   이미지 대응표
 "2주 연속" 등 운영 기준은 신뢰 기준이다. 코드는 전 단계를 얇게 먼저 만든다(2026-09-29 결정).
 
 ## 사람이 해야 하는 일 (맥미니)
-1. 텔레그램 BotFather로 봇 생성 → 토큰을 맥미니 `.env`에만.
+1. ntfy 토픽·액세스 토큰 → 맥미니 `.env`에만. Tailscale Funnel 켜고 Grok 커스텀 커넥터 등록(README "Grok 연결").
 2. 자동화 전용 Chrome 프로필로 X·LinkedIn·Threads 로그인 (`npm run login`).
 3. GitHub `knowledge`, `assets-2026` 비공개 저장소 생성 승인.
 4. Imgur OAuth 1회 승인.
@@ -119,8 +121,8 @@ ops/image-map.json   이미지 대응표
 | DOI | 본문에서 추출해 frontmatter `doi` ✅ |
 | 저자-연도-제목 토큰 stem | 2차: 출처 노트에 `stem` 필드(LLM 제안 → 검증) |
 | 프리프린트 vs 출판본 정본 판단, 교체 시 stem 유지 | 2차: DOI로 출판본 조회, 교체는 새 raw + 출처 노트 링크 교체 |
-| 보충 자료는 저자가 직접 쓴 문장이 있는 것만 | 2차: 봇에 여러 파일을 보낼 때 규칙 적용 |
+| 보충 자료는 저자가 직접 쓴 문장이 있는 것만 | 2차: 웹 UI로 여러 파일을 올릴 때 규칙 적용 |
 | 스캔 PDF | `pdftotext:empty` 표시 → 2차: Gemini로 변환 |
 
 - ✅ 3일 운영 품질 대시보드: 수집 성공률·부분 저장률·플랫폼별 실패/보류·provider·검증 문제·자동 진단
-- ✅ Telegram 일일 상태: 08:00 최근 3일 품질 요약 포함
+- ✅ 일일 상태 알림(2026-11-28부터 ntfy): 08:00 최근 3일 품질 요약 포함

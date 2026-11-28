@@ -78,11 +78,12 @@ test('restore rejects a file that is not a pipeline backup', () => {
 });
 
 test('doctor reports secrets as set without printing their values', () => {
-  const secret = { MCP_TOKEN: 'mcp-secret-value-123', TELEGRAM_BOT_TOKEN: '123456:telegram-secret-value' };
+  const secret = { MCP_TOKEN: 'mcp-secret-value-123', NTFY_TOPIC: 'topic-secret-value-456', NTFY_TOKEN: 'tk_ntfy-secret-value-789' };
   const d = spawnSync(process.execPath, ['src/cli.ts', 'doctor'], { cwd: repo, env: { ...A.env, ...secret }, encoding: 'utf8' });
   const out = d.stdout + d.stderr;
   assert.match(out, /MCP_TOKEN: 설정됨/);
-  assert.match(out, /TELEGRAM_BOT_TOKEN: 설정됨/);
+  assert.match(out, /NTFY_TOPIC: 설정됨/);
+  assert.match(out, /NTFY_TOKEN: 설정됨/);
   for (const v of Object.values(secret)) assert.ok(!out.includes(v), `doctor printed a secret value`);
   assert.match(out, /knowledge 저장소: main@/);
 });

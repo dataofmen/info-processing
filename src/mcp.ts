@@ -3,6 +3,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { Hono } from 'hono';
 import { serve } from '@hono/node-server';
+import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { config } from './config.ts';
 import * as Q from './queue.ts';
@@ -18,7 +19,8 @@ const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: tru
 
 const GUIDE = `개인 지식 저장소(knowledge). 공개 웹 글·PDF를 원문(raw) → 출처 노트(source) → 원자 노트(claim) → 주제 지도(topic)로 증류한다.
 읽는 순서: list_topics → get_note(주제) → 주제의 [[노트]] → 근거가 필요하면 get_source(원문).
-답할 때는 노트 이름과 원문 URL을 근거로 함께 밝힌다. 원자 노트는 AI가 증류한 것이므로 중요한 주장은 원문으로 확인한다.`;
+답할 때는 노트 이름과 원문 URL을 근거로 함께 밝힌다. 원자 노트는 AI가 증류한 것이므로 중요한 주장은 원문으로 확인한다.
+수집: 사용자가 URL을 주며 저장·수집·클리핑을 요청하면 capture_url을 호출한다. URL 말고 덧붙인 말은 memo로, "깊게"·"!"·"자세히"는 deep=true로 넘긴다. 공개 웹 글·PDF만 받는다.`;
 
 export function buildServer() {
   const s = new McpServer({ name: 'info-knowledge', version: '0.1.0' }, { instructions: GUIDE });
@@ -81,13 +83,8 @@ export function buildServer() {
 
   s.registerTool(
     'promote',
-    { annotations: WRITE, description: '보관만/가볍게 등급의 출처를 깊게로 올려 다시 증류', inputSchema: { id: z.string() } },
-    async ({ id }) => {
-      const it = Q.get(id);
-      if (!it) return text(`없음: ${id}`);
-      Q.save(Object.assign(it, { tier: 'deep', force_deep: true, status: 'triaged' }));
-      return text(`깊게로 올림: ${id} (다음 처리 때 증류)`);
-    },
+    { annotations: WRITE, description: '보관만/가볍게 등급의 출처를 깊게로 올려 다시 증류(수집이 끝난 항목만)', inputSchema: { id: z.string() } },
+    async ({ id }) => text(Q.promote(id).message),
   );
 
   // 사용자 검토 전에는 정본으로 게시하지 않음. 대화 내용은 호출자가 명시적으로 전달한 것만 접수한다.
@@ -124,17 +121,39 @@ export async function mcpStdio() {
   await buildServer().connect(new StdioServerTransport());
 }
 
+/** 토큰이 없으면 아무것도 통과시키지 않는다. 길이가 달라도 일정한 시간에 비교한다. */
+export function tokenMatches(given: string | undefined): boolean {
+  const want = config.mcpToken;
+  if (!want || !given) return false;
+  const a = Buffer.from(given), b = Buffer.from(want);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/**
+ * MCP over HTTP. 공개 인터넷(Tailscale Funnel → Grok 커넥터)에 열리므로 토큰이 반드시 있어야 한다.
+ *  - Authorization: Bearer <MCP_TOKEN>  (Claude Code 등)
+ *  - /mcp/<MCP_TOKEN>                   (고정 헤더를 보내지 못하는 커넥터용)
+ * 토큰은 웹 UI에서 바뀔 수 있으므로 요청마다 config에서 읽는다.
+ */
 export function mcpHttp() {
   const app = new Hono();
-  app.use('*', async (c, next) => {
-    if (config.mcpToken && c.req.header('authorization') !== `Bearer ${config.mcpToken}`) return c.text('unauthorized', 401);
-    await next();
-  });
-  app.all('/mcp', async (c) => {
+  const handle = async (req: Request) => {
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await buildServer().connect(transport);
-    return transport.handleRequest(c.req.raw);
+    return transport.handleRequest(req);
+  };
+  app.all('/mcp', async (c) => {
+    const auth = c.req.header('authorization');
+    if (!tokenMatches(auth?.startsWith('Bearer ') ? auth.slice(7) : undefined)) return c.text(config.mcpToken ? 'unauthorized' : 'MCP_TOKEN not set', 401);
+    return handle(c.req.raw);
   });
-  serve({ fetch: app.fetch, hostname: config.host, port: config.mcpPort });
+  app.all('/mcp/:token', async (c) => {
+    if (!tokenMatches(c.req.param('token'))) return c.text(config.mcpToken ? 'unauthorized' : 'MCP_TOKEN not set', 401);
+    return handle(c.req.raw);
+  });
+  app.all('*', (c) => c.text('not found', 404));
+  if (!config.mcpToken) log('⚠️ MCP_TOKEN 없음 → MCP(HTTP)는 모든 요청을 거부합니다. 웹 UI 운영 화면에서 토큰을 만드세요.');
+  const server = serve({ fetch: app.fetch, hostname: config.host, port: config.mcpPort });
   log(`MCP(HTTP) http://${config.host}:${config.mcpPort}/mcp`);
+  return server;
 }

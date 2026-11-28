@@ -1,7 +1,7 @@
 {
   "name": "info_processing",
   "version": "0.1.0",
-  "description": "텔레그램으로 URL을 보내면 원문 저장 → AI 증류 → 주제 지도 → 웹 UI·MCP로 꺼내 쓰는 개인 지식 파이프라인",
+  "description": "Grok(MCP 커넥터)에게 URL을 주면 원문 저장 → AI 증류 → 주제 지도 → 웹 UI·MCP로 꺼내 쓰는 개인 지식 파이프라인",
   "main": "index.js",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
@@ -19,7 +19,6 @@
     "@hono/node-server": "^2.1.2",
     "@modelcontextprotocol/sdk": "^1.31.0",
     "defuddle": "^0.19.13",
-    "grammy": "^1.46.0",
     "hono": "^4.13.10",
     "jsdom": "^30.1.1",
     "marked": "^18.0.14",
