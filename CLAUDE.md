@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Personal knowledge pipeline: a URL sent to a Telegram bot is captured verbatim on an always-on Mac mini (Playwright + Defuddle), distilled by LLMs into atomic notes and topic maps (MOCs), and served to humans via a web UI and to agents via MCP. Design decisions (D1–D17) and their rationale live in `PLAN.md`; read it before changing pipeline behavior. User-facing docs, comments and log/notify strings are in Korean.
+Personal knowledge pipeline: a URL sent to a Telegram bot is captured verbatim on an always-on Mac mini (Playwright + Defuddle), distilled by LLMs into atomic notes and topic maps (MOCs), and served to humans via a web UI and to agents via MCP. Design decisions (D1–D18) and their rationale live in `PLAN.md`; read it before changing pipeline behavior. Current operating setup (Mac mini = 24/7 production and the only writer; dev laptop = code only), pending decisions and unverified items: `docs/handoff-macmini.md`. User-facing docs, comments and log/notify strings are in Korean.
 
 ## Commands
 
