@@ -1,6 +1,8 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.ts';
+import { assertPublicUrl } from './url-guard.ts';
 import { ensureDir, makeId, normalizeUrl, now, platformOf, readJson, writeJson } from './util.ts';
 
 export type Status = 'queued' | 'captured' | 'triaged' | 'reduced' | 'done' | 'failed' | 'waiting';
@@ -13,9 +15,9 @@ export type Item = {
   status: Status;
   force_deep?: boolean;
   memo?: string;
-  origin: 'telegram' | 'mcp' | 'cli' | 'web';
-  chat_id?: number;
-  file?: string; // 업로드된 파일(PDF·Web Clipper md)
+  origin: 'mcp' | 'cli' | 'web' | 'telegram'; // telegram: 봇을 없애기 전에 들어온 항목
+  chat_id?: number; // 봇을 없애기 전에 들어온 항목
+  file?: string; // 업로드된 파일(PDF·Web Clipper md·html)
   tier?: Tier;
   raw?: string;
   title?: string;
@@ -53,9 +55,19 @@ export function findByUrl(url: string): Item | undefined {
 
 export type EnqueueResult = { item: Item; duplicate: boolean; promoted?: boolean };
 
-export function enqueue(input: { url?: string; file?: string; name?: string; memo?: string; forceDeep?: boolean; origin: Item['origin']; chatId?: number }): EnqueueResult {
-  const key = input.url ? normalizeUrl(input.url) : `file://${input.name || path.basename(input.file!)}`;
-  const existing = all().find((i) => i.url === key);
+const listeners = new Set<() => void>();
+/** 같은 프로세스(serve)에서 새 항목이 들어오면 바로 수집을 깨운다 */
+export const onEnqueue = (fn: () => void) => void listeners.add(fn);
+const notifyEnqueued = () => listeners.forEach((fn) => fn());
+
+/** 업로드 파일은 이름이 아니라 내용으로 중복을 판정한다(paper.pdf가 여러 개일 수 있다) */
+const fileHash = (file: string) => `file://${crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex').slice(0, 16)}/`;
+
+export function enqueue(input: { url?: string; file?: string; name?: string; memo?: string; forceDeep?: boolean; origin: Item['origin'] }): EnqueueResult {
+  if (input.url) assertPublicUrl(input.url);
+  const prefix = input.url ? null : fileHash(input.file!);
+  const key = input.url ? normalizeUrl(input.url) : `${prefix}${input.name || path.basename(input.file!)}`;
+  const existing = all().find((i) => (prefix ? i.url.startsWith(prefix) : i.url === key));
   if (existing) {
     if (input.forceDeep && existing.tier !== 'deep') {
       existing.force_deep = true;
@@ -63,6 +75,7 @@ export function enqueue(input: { url?: string; file?: string; name?: string; mem
       if (['done', 'reduced', 'triaged'].includes(existing.status)) existing.status = 'triaged';
       if (input.memo) existing.memo = input.memo;
       save(existing);
+      notifyEnqueued();
       return { item: existing, duplicate: true, promoted: true };
     }
     return { item: existing, duplicate: true };
@@ -77,14 +90,28 @@ export function enqueue(input: { url?: string; file?: string; name?: string; mem
     force_deep: !!input.forceDeep,
     memo: input.memo,
     origin: input.origin,
-    chat_id: input.chatId,
     file: input.file,
     attempts: 0,
     created_at: t,
     updated_at: t,
   };
   save(item);
+  notifyEnqueued();
   return { item, duplicate: false };
+}
+
+/**
+ * 보관만·가볍게 등급을 깊게로 올린다. 원문이 있어야 하고(수집 전이면 증류할 것이 없다),
+ * 이미 깊게면 다시 증류하지 않는다(원자 노트가 중복으로 생긴다).
+ */
+export function promote(id: string): { ok: boolean; message: string; item?: Item } {
+  const it = get(id);
+  if (!it) return { ok: false, message: `없음: ${id}` };
+  if (!it.raw) return { ok: false, message: `아직 수집 전입니다(${it.status}). 수집이 끝난 뒤 다시 올려 주세요: ${id}`, item: it };
+  if (it.tier === 'deep') return { ok: false, message: `이미 깊게 등급입니다: ${id}`, item: it };
+  Object.assign(it, { tier: 'deep', force_deep: true, status: 'triaged', waiting_stage: undefined, error: undefined });
+  save(it);
+  return { ok: true, message: `깊게로 올림: ${id} (다음 처리 때 증류)`, item: it };
 }
 
 export function counts() {

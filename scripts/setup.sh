@@ -23,7 +23,7 @@ ollama pull bge-m3 || echo "  ⚠️ bge-m3 받기 실패 — 의미 검색 없�
 ollama pull qwen3:14b || echo "  ⚠️ qwen3:14b 받기 실패 — 분류는 다음 프로바이더(agy)가 맡음"
 
 echo "== 3. 설정 파일"
-[ -f .env ] || { cp .env.example .env; chmod 600 .env; echo "  .env 생성 — 텔레그램 토큰 등을 채워 주세요 (이 파일은 git에도 백업에도 들어가지 않습니다)"; }
+[ -f .env ] || { cp .env.example .env; chmod 600 .env; echo "  .env 생성 — ntfy 토픽·토큰 등을 채워 주세요 (이 파일은 git에도 백업에도 들어가지 않습니다)"; }
 
 # 복원·초기화 중에 서비스가 대기열을 건드리지 않게 먼저 멈춘다
 launchctl bootout gui/$(id -u) "$PLIST" 2>/dev/null || true
@@ -54,8 +54,9 @@ cat <<'MSG'
 == 사람이 할 일 (한 번씩, 위 점검에서 ❌·⚠️ 인 것부터)
  a. 상시 실행 기기라면 절전 끄기: sudo pmset -a sleep 0 disksleep 0 && sudo pmset -a autorestart 1
  b. 자동화 브라우저 로그인:        npm run login   (X·LinkedIn 로그인 후 창 닫기. 로그인은 백업으로 옮겨지지 않음)
- c. .env 채우기:                  TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_CHAT_IDS, MCP_TOKEN, MCP_PUBLIC_URL
-    원격 접근:                     tailscale serve --bg 4321 && tailscale serve --bg --https=9446 4322
+ c. .env 채우기:                  NTFY_TOPIC, NTFY_TOKEN, MCP_PUBLIC_URL (MCP_TOKEN은 웹 UI /ops에서 생성)
+    원격 접근:                     tailscale serve --bg 4321               (웹 UI, tailnet 전용)
+    Grok 연결:                     tailscale funnel --bg --https=8443 4322 (MCP만 공개) → README의 "Grok 연결"
  d. GitHub 비공개 저장소 연결(선택): scripts/connect-github.sh
  e. CLI 로그인 확인:              agy / codex / claude 를 한 번씩 실행해 로그인
  다 채운 뒤: launchctl kickstart -k gui/$(id -u)/com.hm.info-pipeline && npm run cli -- doctor

@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Personal knowledge pipeline: a URL sent to a Telegram bot is captured verbatim on an always-on Mac mini (Playwright + Defuddle), distilled by LLMs into atomic notes and topic maps (MOCs), and served to humans via a web UI and to agents via MCP. Design decisions (D1–D18) and their rationale live in `PLAN.md`; read it before changing pipeline behavior. Current operating setup (Mac mini = 24/7 production and the only writer; dev laptop = code only), pending decisions and unverified items: `docs/handoff-macmini.md`. User-facing docs, comments and log/notify strings are in Korean.
+Personal knowledge pipeline: a URL handed to Grok (custom MCP connector calling `capture_url`) or the web UI is captured verbatim on an always-on Mac mini (Playwright + Defuddle), distilled by LLMs into atomic notes and topic maps (MOCs), and served to humans via a web UI and to agents via MCP. Design decisions (D1–D18) and their rationale live in `PLAN.md`; read it before changing pipeline behavior. Current operating setup (Mac mini = 24/7 production and the only writer; dev laptop = code only), pending decisions and unverified items: `docs/handoff-macmini.md`. User-facing docs, comments and log/notify strings are in Korean.
 
 ## Commands
 
@@ -17,7 +17,7 @@ node --test --test-name-pattern 'either order' tests/cli-tool.test.mjs   # singl
 npm run cli -- <cmd>     # init | add <url...> [--deep] [--memo m] | capture [--retry] | process | reflect | run
                          # index [--no-embed] | verify | status | health | ops [--days 3] | retry [--waiting] | login | mcp | web | serve
                          # doctor | backup [--out f] [--with-assets] | restore <f.tar.gz> [--force]
-npm run serve            # long-running: Telegram bot + web UI (:4321) + MCP HTTP (:4322) + scheduler
+npm run serve            # long-running: web UI (:4321) + MCP HTTP (:4322, Grok entry point) + scheduler
 npm run mcp              # MCP over stdio
 ```
 
@@ -29,7 +29,7 @@ Run `npm test` before committing changes to `src/cli-tool.ts`, the agy argv in `
 
 **Two repositories.** This repo is the pipeline code. The canonical data is a separate git repo at `KNOWLEDGE_DIR` (`data/knowledge`, layout created by `src/init.ts`): `raw/YYYY/MM/<id>.md` (immutable originals), `notes/sources/` (source notes), `notes/<slug>.md` (atomic claims), `topics/` (MOCs), `self/` (interest profile, glossary). Assets go to a second repo at `ASSETS_DIR`. The pipeline commits to these repos itself (`gitCommit` in `src/util.ts`, author `info-pipeline`); `GIT_PUSH=1` enables push.
 
-**Single writer.** Only the pipeline stages write to the knowledge repo. The bot, web UI and MCP write tools (`capture_url`, `promote`) only enqueue into `data/queue/*.json` (`src/queue.ts`). Stages in `src/cli.ts` run under one file lock (`withLock('pipeline')`). Keep this invariant when adding entry points.
+**Single writer.** Only the pipeline stages write to the knowledge repo. The web UI (URL form, file upload) and MCP write tools (`capture_url`, `promote`) only enqueue into `data/queue/*.json` (`src/queue.ts`). Stages in `src/cli.ts` run under one file lock (`withLock('pipeline')`). Keep this invariant when adding entry points.
 
 **Queue state machine** (`src/queue.ts`): `queued → captured → triaged → reduced → done`, plus `failed` and `waiting`. `waiting` means a usage limit, not a failure: `waiting_stage` records where to resume. Dedup is by normalized URL; re-sending with `!`/`--deep` promotes an existing item to `deep` and re-triages it.
 
@@ -48,7 +48,9 @@ Run `npm test` before committing changes to `src/cli-tool.ts`, the agy argv in `
 
 **Derived index** (`src/indexer.ts`): `data/index.db` is SQLite (FTS5 trigram for Korean, links, Ollama embeddings). It is fully rebuildable (`rm data/index.db && npm run cli -- index`). `src/query.ts` is the shared read layer for both `src/mcp.ts` and `src/web/server.ts`.
 
-**Serving**: `src/mcp.ts` exposes the same tools over stdio and HTTP (Bearer `MCP_TOKEN`); read tools are annotated read-only. Servers bind `HOST=127.0.0.1`; remote access goes through `tailscale serve`, and ChatGPT through OpenAI's Secure MCP Tunnel launching stdio (`scripts/setup-chatgpt-tunnel.sh`). `/ops` (`src/ops.ts`) is the 3-day quality dashboard and must not display token values.
+**Serving**: `src/mcp.ts` exposes the same tools over stdio and HTTP. HTTP is public (Tailscale Funnel :8443 → Grok custom connector), so it rejects every request while `MCP_TOKEN` is empty and accepts the token as `Authorization: Bearer` or as the last path segment (`/mcp/<token>`, for connectors that cannot send headers); read tools are annotated read-only. Servers bind `HOST=127.0.0.1`; the web UI stays tailnet-only via `tailscale serve`, and ChatGPT goes through OpenAI's Secure MCP Tunnel launching stdio (`scripts/setup-chatgpt-tunnel.sh`). `/ops` (`src/ops.ts`) is the 3-day quality dashboard and must not display token values.
+
+**Entry-point safety**: every URL goes through `src/url-guard.ts` (public `http(s)` only; no `file:`, loopback, private, Tailscale, `*.ts.net`/`*.local`), synchronously in `Q.enqueue`, and is enforced at connection time: Node requests use `guardedFetch` (vetted `lookup`, each redirect checked before it is followed), and the automation Chrome routes every request, redirect hop and subrequest through `src/capture/guard-proxy.ts`, so DNS rebinding cannot slip past a separate check. Do not add plain `fetch` calls to user-supplied URLs. Web UI markdown (`toHtml` in `src/web/server.ts`) renders embedded HTML as text and drops non-http(s) link schemes, because PDF text, tweets and LLM output are untrusted. Notifications go to ntfy (`src/notify.ts`, `NTFY_TOPIC`/`NTFY_TOKEN`); there is no Telegram bot.
 
 **Conversation knowledge** (`src/conversation-knowledge.ts`): review-gated. `propose_conversation_knowledge` stores candidates in `data/conversation-candidates/`; only `review_knowledge_candidate` approval writes to `notes/conversations/`. Re-index is manual afterwards.
 
@@ -61,5 +63,5 @@ Run `npm test` before committing changes to `src/cli-tool.ts`, the agy argv in `
 ## Constraints
 
 - Public web content and PDFs only. No internal/company or private data goes into the knowledge repo (D1).
-- Secrets (Telegram, Imgur, MCP token) live only in `.env`.
+- Secrets (ntfy topic/token, Imgur, MCP token) live only in `.env`.
 - For important planning, analysis or research, follow the knowledge-first policy in `AGENTS.md` and `docs/knowledge-use-policy.md`: search the `knowledge` MCP if it is available, trace claims to sources, and never claim a tool ran when it did not. Do not call knowledge write tools unless the task requires it.

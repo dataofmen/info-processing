@@ -1,6 +1,8 @@
 import { chromium, type BrowserContext, type Page } from 'playwright-core';
 import { config } from '../config.ts';
 import { ensureDir, log } from '../util.ts';
+import { assertPublicHost, assertPublicUrl, guardedFetch } from '../url-guard.ts';
+import { guardProxy } from './guard-proxy.ts';
 
 export class LoginRequired extends Error {
   platform: string;
@@ -21,6 +23,8 @@ export async function context(headless = true): Promise<BrowserContext> {
     viewport: { width: 1280, height: 1800 },
     locale: 'ko-KR',
     args: ['--disable-blink-features=AutomationControlled'],
+    // 모든 연결을 공개 주소 검사 프록시로 보낸다(리다이렉트·하위 요청·DNS rebinding 포함)
+    proxy: { server: await guardProxy() },
   });
   return ctx;
 }
@@ -70,6 +74,7 @@ export async function render(url: string, platform: string): Promise<Rendered> {
     const contentType = resp?.headers()['content-type'] || '';
     await settle(page);
     const finalUrl = page.url();
+    await assertPublicHost(finalUrl); // 리다이렉트로 내부 주소에 닿았으면 버린다
     const wall = LOGIN_WALL[platform];
     if (wall && wall.test(finalUrl)) throw new LoginRequired(platform);
     if (PUBLIC_ONLY[platform]?.test(finalUrl)) throw new Error(`${platform}: 로그인해야 보이는 글(비공개·제한된 글일 수 있음)`);
@@ -87,14 +92,15 @@ export async function render(url: string, platform: string): Promise<Rendered> {
 
 /** 쿠키가 필요한 이미지·PDF를 브라우저 세션으로 받는다 */
 export async function download(url: string): Promise<{ buf: Buffer; type: string }> {
-  try {
-    const r = await fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/140 Safari/537.36' } });
-    if (r.ok) return { buf: Buffer.from(await r.arrayBuffer()), type: r.headers.get('content-type') || '' };
-  } catch {}
+  assertPublicUrl(url);
+  const r = await guardedFetch(url, { headers: { 'user-agent': 'Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/140 Safari/537.36' } }).catch(() => null);
+  if (r && r.status >= 200 && r.status < 300) return { buf: r.body, type: String(r.headers['content-type'] || '') };
+  // 로그인 쿠키가 필요한 경우: 브라우저 세션으로 받는다. 이 요청도 컨텍스트의 검사 프록시를 거친다
   const c = await context();
-  const r = await c.request.get(url, { timeout: 30000 });
-  if (!r.ok()) throw new Error(`다운로드 실패 ${r.status()} ${url}`);
-  return { buf: Buffer.from(await r.body()), type: r.headers()['content-type'] || '' };
+  const res = await c.request.get(url, { timeout: 30000 });
+  if (!res.ok()) throw new Error(`다운로드 실패 ${res.status()} ${url}`);
+  assertPublicUrl(res.url());
+  return { buf: Buffer.from(await res.body()), type: res.headers()['content-type'] || '' };
 }
 
 /** 사람이 직접 로그인하는 창 (npm run login) */

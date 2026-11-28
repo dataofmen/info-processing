@@ -26,9 +26,9 @@ function secrets(): Check[] {
   const out: Check[] = [];
   out.push(fs.existsSync(env) ? { level: 'ok', name: '.env', detail: '있음' } : { level: 'fail', name: '.env', detail: '없음', fix: 'cp .env.example .env 후 값 채우기' });
   const item = (name: string, set: boolean, level: Level, fix: string): Check => ({ level: set ? 'ok' : level, name, detail: set ? '설정됨' : '비어 있음', fix: set ? undefined : fix });
-  out.push(item('TELEGRAM_BOT_TOKEN', !!config.telegramToken, 'warn', '.env에 봇 토큰(BotFather). 없으면 봇 없이 웹·MCP·CLI로만 수집'));
-  out.push(item('TELEGRAM_ALLOWED_CHAT_IDS', config.telegramAllowed.length > 0, config.telegramToken ? 'fail' : 'warn', '.env에 본인 chat ID. 비우면 봇이 아무에게도 응답하지 않음'));
-  out.push(item('MCP_TOKEN', !!config.mcpToken, 'warn', '.env에 MCP_TOKEN. 없으면 MCP HTTP를 쓸 수 없음(stdio는 가능)'));
+  out.push(item('NTFY_TOPIC', !!config.ntfy.topic, 'warn', '.env에 ntfy 토픽(추측하기 어려운 이름). 없으면 알림이 로그에만 남음'));
+  if (config.ntfy.topic) out.push(item('NTFY_TOKEN', !!config.ntfy.token, 'warn', '.env에 ntfy 액세스 토큰. 공개 서버(ntfy.sh)는 토픽 이름만 알면 누구나 읽고 쓸 수 있음'));
+  out.push(item('MCP_TOKEN', !!config.mcpToken, 'warn', '웹 UI 운영 화면에서 새 토큰 생성. 없으면 MCP HTTP가 모든 요청을 거부(Grok 커넥터·원격 Claude Code 불가, stdio는 가능)'));
   return out;
 }
 
@@ -66,7 +66,7 @@ function state(): Check[] {
   out.push({ level: 'ok', name: '대기열', detail: total ? Object.entries(c).map(([k, v]) => `${k} ${v}`).join(' · ') : '비어 있음' });
   if (c.failed) out.push({ level: 'warn', name: '실패 항목', detail: `${c.failed}건`, fix: 'npm run cli -- retry' });
   const missing = Q.all().filter((i) => i.status === 'queued' && i.file && !fs.existsSync(i.file));
-  if (missing.length) out.push({ level: 'fail', name: '업로드 파일', detail: `대기열이 가리키는 파일 ${missing.length}개 없음`, fix: '백업에서 restore 하거나 해당 파일을 봇에 다시 보내기' });
+  if (missing.length) out.push({ level: 'fail', name: '업로드 파일', detail: `대기열이 가리키는 파일 ${missing.length}개 없음`, fix: '백업에서 restore 하거나, 해당 대기열 항목(data/queue/<id>.json)을 지운 뒤 웹 UI 파일 수집으로 다시 올리기(항목이 남아 있으면 같은 내용은 중복으로 처리된다)' });
   out.push(fs.existsSync(config.indexDb) ? { level: 'ok', name: '색인', detail: 'index.db 있음' } : { level: 'warn', name: '색인', detail: '없음', fix: 'npm run cli -- index (serve 시작 때도 만든다)' });
   return out;
 }

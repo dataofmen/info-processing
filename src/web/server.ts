@@ -1,12 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { serve } from '@hono/node-server';
-import { marked } from 'marked';
+import { Marked } from 'marked';
 import { config } from '../config.ts';
 import * as Q from '../queue.ts';
 import * as S from '../query.ts';
-import { log } from '../util.ts';
+import { ensureDir, log } from '../util.ts';
+import { BlockedUrlError } from '../url-guard.ts';
 import { opsMetrics } from '../ops.ts';
 import { CSS, GRAPH_JS } from './assets.ts';
 
@@ -47,18 +50,58 @@ ${h.snippet || h.summary ? `<div class="rs">${esc(String(h.snippet || h.summary)
 <div class="rm">${h.platform ? esc(h.platform) + ' · ' : ''}${date(h.created)}${extra}</div></a></li>`;
 }
 
+const NAMED_REF: Record<string, string> = { colon: ':', tab: '\t', newline: '\n', sol: '/', period: '.', amp: '&', lpar: '(', rpar: ')', num: '#', quest: '?' };
+
+/**
+ * 스킴이 없거나(상대 경로) http·https·mailto 인 주소만 링크로 둔다. javascript:·data: 등은 막는다.
+ * 브라우저처럼 문자 참조(&#58; &colon;)를 풀고 제어 문자·공백을 지운 뒤에 본다(javascript&#58;… 우회 방지).
+ */
+export const safeHref = (href: unknown) => {
+  const h = String(href ?? '')
+    .replace(/&#x([0-9a-f]+);?/gi, (_, x) => String.fromCodePoint(parseInt(x, 16) || 0xfffd))
+    .replace(/&#(\d+);?/g, (_, d) => String.fromCodePoint(Number(d) || 0xfffd))
+    .replace(/&([a-z]+);/gi, (all, n) => NAMED_REF[n.toLowerCase()] ?? all)
+    .replace(/[\u0000-\u0020\u007f]/g, '');
+  const scheme = h.match(/^([^/?#]*?):/)?.[1];
+  if (scheme === undefined) return !/&[a-z]+;/i.test(h.split(/[/?#]/)[0]); // 풀지 못한 참조가 스킴 자리에 있으면 막는다
+  return /^(https?|mailto)$/i.test(scheme);
+};
+
+/**
+ * 원문(PDF·트윗 텍스트)과 LLM 출력은 신뢰할 수 없다. 마크다운 안의 HTML은 글자 그대로 보이게 하고,
+ * 위험한 스킴의 링크·이미지는 무력화한다(저장형 XSS 방지).
+ */
+const md = new Marked({ async: false });
+md.use({
+  renderer: {
+    html: (t) => esc(t.text),
+    link(t) {
+      if (!safeHref(t.href)) t.href = '#';
+      return false;
+    },
+    image(t) {
+      if (!safeHref(t.href)) t.href = '';
+      return false;
+    },
+  },
+});
+
+export function toHtml(markdown: string, wikilink: (name: string, alias?: string) => string = (n, a) => esc(a || n)) {
+  const links: string[] = [];
+  const marked = markdown.replace(/\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]*))?\]\]/g, (_, n, alias) => `WIKILINK${links.push(wikilink(n.trim(), alias)) - 1}END`);
+  return (md.parse(marked) as string).replace(/WIKILINK(\d+)END/g, (all, i) => links[Number(i)] ?? all);
+}
+
 function renderMarkdown(body: string) {
   const d = S.idx();
   const has = d.prepare('SELECT 1 FROM docs WHERE name = ?');
-  const withLinks = body.replace(/\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]*))?\]\]/g, (_, n, alias) => {
-    const name = n.trim();
+  return toHtml(body, (name, alias) => {
     const label = esc(alias || name);
     return has.get(name) ? `<a class="wl" href="/n/${enc(name)}">${label}</a>` : `<span class="wl dead">${label}</span>`;
   });
-  return marked.parse(withLinks, { async: false }) as string;
 }
 
-const app = new Hono();
+export const app = new Hono();
 
 app.use('*', async (c, next) => {
   try {
@@ -117,6 +160,7 @@ app.get('/', (c) => {
 </section>
 ${alerts ? `<a class="alert" href="/ops">확인 필요 ${alerts}건 (실패 ${q.failed || 0} · 보류 ${q.waiting || 0}) →</a>` : ''}
 <form class="capture" method="post" action="/capture"><input name="url" type="url" placeholder="URL 바로 수집하기" required><input name="memo" placeholder="메모(선택)"><label><input type="checkbox" name="deep"> 깊게</label><button>수집</button></form>
+<form class="capture" method="post" action="/upload" enctype="multipart/form-data"><input name="file" type="file" accept=".pdf,.md,.html,.htm,application/pdf,text/markdown,text/html" required><input name="memo" placeholder="메모(선택)"><label><input type="checkbox" name="deep"> 깊게</label><button>파일 수집</button></form>
 <div class="cols">
 <section><h2>주제 지도 <a class="more" href="/topics">전체</a></h2>
 ${topics.length ? `<ul class="list">${topics.map((t: any) => `<li class="row"><a href="/n/${enc(t.name)}"><div class="rt">${badge('topic')} <span class="ttl">${esc(t.title)}</span></div><div class="rs">${esc(t.summary)}</div><div class="rm">링크 ${t.n} · ${date(t.updated)}</div></a></li>`).join('')}</ul>` : '<p class="muted">아직 주제가 없습니다. 새벽 reflect가 돌면 생깁니다.</p>'}
@@ -128,16 +172,43 @@ ${topics.length ? `<ul class="list">${topics.map((t: any) => `<li class="row"><a
   return c.html(layout('홈', body, { active: '/' }));
 });
 
+const done = (c: any, msg: string, sub: string, status = 200) =>
+  c.html(layout('수집', `<div class="empty"><h2>${esc(msg)}</h2><p class="muted">${esc(sub)}</p><p><a href="/">← 홈</a> · <a href="/ops">운영 화면</a></p></div>`), status);
+
+const resultMessage = (r: Q.EnqueueResult) =>
+  r.duplicate ? (r.promoted ? '이미 있음 → 깊게로 올렸습니다' : `이미 저장됨 (${STATUS_LABEL[r.item.status]})`) : '대기열에 넣었습니다. 파이프라인이 곧 처리합니다.';
+
 app.post('/capture', async (c) => {
   const f = await c.req.parseBody();
-  const r = Q.enqueue({ url: String(f.url), memo: String(f.memo || '') || undefined, forceDeep: !!f.deep, origin: 'web' });
-  const msg = r.duplicate ? (r.promoted ? '이미 있음 → 깊게로 올렸습니다' : `이미 저장됨 (${STATUS_LABEL[r.item.status]})`) : '대기열에 넣었습니다. 파이프라인이 곧 처리합니다.';
-  return c.html(layout('수집', `<div class="empty"><h2>${esc(msg)}</h2><p class="muted">${esc(r.item.url)}</p><p><a href="/">← 홈</a> · <a href="/ops">운영 화면</a></p></div>`));
+  try {
+    const r = Q.enqueue({ url: String(f.url), memo: String(f.memo || '') || undefined, forceDeep: !!f.deep, origin: 'web' });
+    return done(c, resultMessage(r), r.item.url);
+  } catch (e: any) {
+    if (e instanceof BlockedUrlError) return done(c, '수집할 수 없는 주소입니다', e.message, 400);
+    throw e;
+  }
+});
+
+/** 파일 수집: PDF, Web Clipper로 "파일로 저장"한 .md, .html (텔레그램 봇 파일 수집을 대신한다) */
+const UPLOAD_MAX = 50 * 1024 * 1024;
+// 본문을 다 읽기 전에 실제 바이트 수로 끊는다(Content-Length를 믿지 않는다). 폼 필드·경계 몫으로 여유를 둔다
+const uploadLimit = bodyLimit({ maxSize: UPLOAD_MAX + 1024 * 1024, onError: (c) => done(c, '50MB를 넘는 파일은 받지 않습니다', 'PDF라면 URL로 수집해 주세요', 413) });
+app.post('/upload', uploadLimit, async (c) => {
+  const f = await c.req.parseBody();
+  const file = f.file;
+  if (!(file instanceof File) || !file.size) return done(c, '파일을 골라 주세요', 'PDF, .md(Web Clipper), .html', 400);
+  if (!/\.(pdf|md|html?)$/i.test(file.name)) return done(c, 'PDF, .md(Web Clipper), .html 파일만 받습니다', file.name, 400);
+  if (file.size > UPLOAD_MAX) return done(c, '50MB를 넘는 파일은 받지 않습니다', 'PDF라면 URL로 수집해 주세요', 400);
+  ensureDir(config.uploadsDir);
+  const local = path.join(config.uploadsDir, `${randomUUID()}-${file.name.replace(/[^\w.\-가-힣]/g, '_')}`);
+  fs.writeFileSync(local, Buffer.from(await file.arrayBuffer()), { flag: 'wx' });
+  const r = Q.enqueue({ file: local, name: file.name, memo: String(f.memo || '') || undefined, forceDeep: !!f.deep, origin: 'web' });
+  if (r.duplicate) fs.rmSync(local, { force: true }); // 같은 내용이 이미 있으면 새로 받은 파일은 남기지 않는다
+  return done(c, resultMessage(r), file.name);
 });
 
 app.post('/promote/:id', (c) => {
-  const it = Q.get(c.req.param('id'));
-  if (it) Q.save(Object.assign(it, { tier: 'deep', force_deep: true, status: 'triaged' }));
+  Q.promote(c.req.param('id'));
   return c.redirect(`/n/${enc(c.req.param('id'))}`);
 });
 
@@ -259,7 +330,7 @@ app.get('/ops', (c) => {
   const providerRows = Object.entries(m.providers).sort((a,b)=>b[1]-a[1]).map(([p,n]) => `${esc(p)} ${n}`).join(' · ') || '-';
   const mcpPublic = config.mcpPublicUrl || `http://${config.host}:${config.mcpPort}/mcp`;
   const mcpAuth = config.mcpToken ? 'Bearer 토큰 설정됨' : '토큰 없음';
-  const mcpTools = ['search','get_note','get_source','list_topics','get_backlinks','list_recent','capture_url','promote','status'];
+  const mcpTools = ['search','get_note','get_source','list_topics','get_backlinks','list_recent','capture_url','promote','status','propose_conversation_knowledge','list_knowledge_candidates','get_knowledge_candidate','review_knowledge_candidate'];
   const claudeCmd = `claude mcp add --transport http knowledge ${mcpPublic} --header "Authorization: Bearer <MCP_TOKEN>"`;
   const suggestions = m.suggestions.map((x) => `<li>${esc(x)}</li>`).join('');
   const body = `<h1 class="h">운영</h1>
@@ -273,7 +344,7 @@ app.get('/ops', (c) => {
 </section>
 <div class="cols"><section><h2>플랫폼별</h2><div class="tablewrap"><table class="ops-table"><thead><tr><th>플랫폼</th><th>입력</th><th>수집</th><th>실패</th><th>보류</th></tr></thead><tbody>${platformRows || '<tr><td colspan="5">데이터 없음</td></tr>'}</tbody></table></div></section>
 <section><h2>자동 진단</h2><ul class="diagnosis">${suggestions}</ul><p class="muted">증류 provider · ${providerRows}</p></section></div>
-<section class="mcp-panel"><h2>MCP 연결</h2><div class="mcp-grid"><div><b>상태</b><span>서비스 실행 중 · ${esc(mcpAuth)}</span></div><div><b>외부 주소</b><code>${esc(mcpPublic)}</code></div><div><b>로컬 주소</b><code>http://127.0.0.1:${config.mcpPort}/mcp</code></div><div><b>도구</b><span>${mcpTools.map(esc).join(' · ')}</span></div></div><div class="tokenbox"><div><b>MCP_TOKEN</b><span>${config.mcpToken ? '설정됨' : '설정 안 됨'}</span></div><button type="button" class="ghost" id="rotate-mcp-token">새 토큰 생성·복사</button></div><div id="new-token-box" class="new-token" hidden><b>새 토큰</b><code id="new-token-value" style="user-select:all;cursor:pointer" title="눌러서 복사"></code><span id="new-token-note"></span></div><h3>Claude Code 등록</h3><pre class="cmd"><code>${esc(claudeCmd)}</code></pre><p class="muted">저장된 기존 토큰은 다시 표시하지 않습니다. 새 토큰은 이 브라우저에서 직접 생성한 뒤 서버에 저장하며, 생성 순간 자동으로 클립보드에 복사됩니다.</p></section><script>
+<section class="mcp-panel"><h2>MCP 연결</h2><div class="mcp-grid"><div><b>상태</b><span>서비스 실행 중 · ${esc(mcpAuth)}</span></div><div><b>외부 주소</b><code>${esc(mcpPublic)}</code></div><div><b>로컬 주소</b><code>http://127.0.0.1:${config.mcpPort}/mcp</code></div><div><b>도구</b><span>${mcpTools.map(esc).join(' · ')}</span></div></div><div class="tokenbox"><div><b>MCP_TOKEN</b><span>${config.mcpToken ? '설정됨' : '설정 안 됨'}</span></div><button type="button" class="ghost" id="rotate-mcp-token">새 토큰 생성·복사</button></div><div id="new-token-box" class="new-token" hidden><b>새 토큰</b><code id="new-token-value" style="user-select:all;cursor:pointer" title="눌러서 복사"></code><span id="new-token-note"></span></div><h3>Claude Code 등록</h3><pre class="cmd"><code>${esc(claudeCmd)}</code></pre><h3>Grok 등록</h3><p class="muted">grok.com/connectors → New Connector → Custom. 고정 헤더를 넣을 수 없으면 주소 끝에 토큰을 붙입니다(Tailscale Funnel 주소여야 합니다).</p><pre class="cmd"><code>${esc(`${mcpPublic.replace(/\/+$/, '')}/<MCP_TOKEN>`)}</code></pre><p class="muted">저장된 기존 토큰은 다시 표시하지 않습니다. 새 토큰은 이 브라우저에서 직접 생성한 뒤 서버에 저장하며, 생성 순간 자동으로 클립보드에 복사됩니다.</p></section><script>
 (()=>{const btn=document.getElementById('rotate-mcp-token'),box=document.getElementById('new-token-box'),val=document.getElementById('new-token-value');
 const make=()=>{const a=new Uint8Array(24);crypto.getRandomValues(a);return Array.from(a,b=>b.toString(16).padStart(2,'0')).join('')};
 const note=document.getElementById('new-token-note');const copy=async t=>{try{await navigator.clipboard.writeText(t);return true}catch(e){return false}};if(btn)btn.onclick=async()=>{if(!confirm('새 토큰을 만들면 기존 MCP_TOKEN은 즉시 사용할 수 없게 됩니다. 계속할까요?'))return;const token=make();btn.disabled=true;btn.textContent='적용 중…';let r;try{r=await fetch('/ops/mcp-token/set',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token}),cache:'no-store'})}catch(e){btn.textContent='적용 실패(연결 오류)';btn.disabled=false;return}if(!r.ok){btn.textContent='적용 실패('+r.status+')';btn.disabled=false;return}/* 서버 저장이 끝났으면 복사 성공 여부와 무관하게 먼저 보여 준다. Safari는 await 뒤의 자동 복사를 막는다 */val.textContent=token;box.hidden=false;btn.textContent='새 토큰 다시 생성·복사';btn.disabled=false;note.textContent=(await copy(token))?'클립보드에 복사됨 · 기존 토큰은 즉시 무효화됨':'자동 복사가 막혔습니다. 토큰을 눌러 복사하세요 · 기존 토큰은 즉시 무효화됨'};if(val)val.onclick=async()=>{if(await copy(val.textContent))note.textContent='클립보드에 복사됨 · 기존 토큰은 즉시 무효화됨';else{const g=document.createRange();g.selectNodeContents(val);const sel=getSelection();sel.removeAllRanges();sel.addRange(g);note.textContent='선택됨 · ⌘C(아이폰은 길게 눌러 복사)'}};

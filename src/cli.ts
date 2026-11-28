@@ -63,17 +63,17 @@ async function health() {
   );
 }
 
-/** 상주 프로세스: 봇 + 웹 + MCP(HTTP) + 일정 */
+/** 상주 프로세스: 웹 + MCP(HTTP, Grok 커넥터 진입점) + 일정 */
 async function serve() {
   initKnowledge();
   await buildIndex().catch((e) => log('초기 색인 실패', e.message));
   const { startWeb } = await import('./web/server.ts');
   const { mcpHttp } = await import('./mcp.ts');
-  const { startBot } = await import('./bot.ts');
   startWeb();
   mcpHttp();
+  // MCP·웹으로 새 항목이 들어오면 다음 tick(최대 60초)을 기다리지 않고 수집한다
   let kick: NodeJS.Timeout | null = null;
-  startBot(() => {
+  Q.onEnqueue(() => {
     if (kick) clearTimeout(kick);
     kick = setTimeout(() => capture(), 3000);
   });
@@ -132,8 +132,13 @@ async function main() {
     case 'add': {
       initKnowledge();
       for (const u of args.filter((a) => /^https?:/.test(a))) {
-        const r = Q.enqueue({ url: u, memo: opt('--memo'), forceDeep: flag('--deep'), origin: 'cli' });
-        log(r.duplicate ? `중복: ${r.item.id} (${r.item.status})` : `추가: ${r.item.id}`);
+        try {
+          const r = Q.enqueue({ url: u, memo: opt('--memo'), forceDeep: flag('--deep'), origin: 'cli' });
+          log(r.duplicate ? `중복: ${r.item.id} (${r.item.status})` : `추가: ${r.item.id}`);
+        } catch (e: any) {
+          log(`건너뜀: ${e.message}`);
+          process.exitCode = 1;
+        }
       }
       return;
     }

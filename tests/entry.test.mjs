@@ -1,0 +1,216 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+
+// 진입점(MCP·웹)이 공개 인터넷에 열려도 안전한지: URL 허용 목록, 토큰, 마크다운 정화, 알림
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'entry-test-'));
+const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+
+const ntfyHits = [];
+const ntfy = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (d) => (body += d));
+  req.on('end', () => {
+    ntfyHits.push({ url: req.url, auth: req.headers.authorization, body });
+    res.end('{}');
+  });
+});
+await new Promise((r) => ntfy.listen(0, '127.0.0.1', r));
+
+Object.assign(process.env, {
+  STATE_DIR: path.join(tmp, 'state'),
+  KNOWLEDGE_DIR: path.join(tmp, 'knowledge'),
+  ASSETS_DIR: path.join(tmp, 'assets'),
+  INDEX_DB: path.join(tmp, 'index.db'),
+  HOST: '127.0.0.1',
+  MCP_PORT: String(await freePort()),
+  MCP_TOKEN: '',
+  NTFY_URL: `http://127.0.0.1:${ntfy.address().port}`,
+  NTFY_TOPIC: 'pipe-test',
+  NTFY_TOKEN: 'tk_test',
+  OLLAMA_URL: 'http://127.0.0.1:9',
+});
+
+const { assertPublicUrl, assertPublicHost, BlockedUrlError, ipBlocked, guardedFetch, safeLookup } = await import('../src/url-guard.ts');
+const { guardProxy } = await import('../src/capture/guard-proxy.ts');
+const Q = await import('../src/queue.ts');
+const { config } = await import('../src/config.ts');
+const { mcpHttp } = await import('../src/mcp.ts');
+const { toHtml, safeHref, app } = await import('../src/web/server.ts');
+const { notify } = await import('../src/notify.ts');
+const mcp = mcpHttp();
+test.after(() => {
+  mcp.close();
+  ntfy.close();
+});
+
+test('only public http(s) URLs can be captured', async () => {
+  for (const bad of [
+    'file:///Users/me/.env',
+    'javascript:alert(1)',
+    'ftp://example.com/x',
+    'http://localhost:4321/',
+    'http://127.0.0.1:11434/api/tags',
+    'http://10.0.0.5/',
+    'http://192.168.0.1/admin',
+    'http://172.20.1.1/',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://100.101.102.103:4321/', // Tailscale
+    'https://macmini.tail1234.ts.net/',
+    'http://[::1]:4321/',
+    'http://[::ffff:127.0.0.1]:4321/', // URL이 [::ffff:7f00:1]로 바꾼다
+    'http://[::ffff:7f00:1]/',
+    'http://[::ffff:a00:5]/', // 10.0.0.5
+    'http://[::ffff:6465:6667]/', // 100.101.102.103 (Tailscale)
+    'http://[64:ff9b::7f00:1]/', // NAT64 loopback
+    'http://[::7f00:1]/',
+    'http://[fe80::1]/',
+    'http://[fd7a:115c:a1e0::1]/',
+    'http://printer.local/',
+    'http://intranet/',
+    'https://user:pw@example.com/',
+  ]) assert.throws(() => assertPublicUrl(bad), BlockedUrlError, bad);
+  assert.equal(assertPublicUrl('https://example.com/a?b=1').hostname, 'example.com');
+  assert.doesNotThrow(() => assertPublicUrl('http://93.184.216.34/'));
+  assert.doesNotThrow(() => assertPublicUrl('http://[::ffff:5db8:d822]/'), 'mapped public IPv4 stays allowed');
+  assert.doesNotThrow(() => assertPublicUrl('http://[2606:4700::1111]/'));
+  assert.equal(ipBlocked('::ffff:7f00:1'), true);
+  assert.equal(ipBlocked('2606:4700::1111'), false);
+  await assert.rejects(assertPublicHost('http://localhost.localdomain.example.invalid.localhost/'), BlockedUrlError);
+});
+
+test('connections are checked where they are made: guarded fetch, lookup, and the Chrome proxy', async () => {
+  const internal = http.createServer((req, res) => res.end('internal secret'));
+  await new Promise((r) => internal.listen(0, '127.0.0.1', r));
+  const port = internal.address().port;
+  try {
+    await assert.rejects(guardedFetch(`http://127.0.0.1:${port}/`), BlockedUrlError);
+    await assert.rejects(guardedFetch(`http://localhost:${port}/`), BlockedUrlError);
+    await assert.rejects(new Promise((res, rej) => safeLookup('localhost', {}, (e) => (e ? rej(e) : res()))), BlockedUrlError);
+    await assert.rejects(assertPublicHost('https://no-such-host.invalid/'), BlockedUrlError, 'DNS failure is a rejection');
+
+    const proxy = new URL(await guardProxy());
+    // CONNECT(HTTPS·WebSocket 터널)로 내부 주소에 붙지 못한다
+    const status = await new Promise((resolve, reject) => {
+      const req = http.request({ host: proxy.hostname, port: proxy.port, method: 'CONNECT', path: `127.0.0.1:${port}` });
+      req.on('connect', (res, socket) => (socket.destroy(), resolve(res.statusCode)));
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(status, 403);
+    // 평문 HTTP 프록시 요청도 막힌다
+    const plain = await new Promise((resolve, reject) => {
+      http.get({ host: proxy.hostname, port: proxy.port, path: `http://localhost:${port}/` }, (res) => (res.resume(), resolve(res.statusCode))).on('error', reject);
+    });
+    assert.equal(plain, 403);
+  } finally {
+    internal.close();
+  }
+});
+
+test('enqueue refuses internal URLs and keeps them out of the queue', () => {
+  assert.throws(() => Q.enqueue({ url: 'file:///etc/passwd', origin: 'mcp' }), BlockedUrlError);
+  assert.throws(() => Q.enqueue({ url: 'http://127.0.0.1:4321/', origin: 'web' }), BlockedUrlError);
+  assert.equal(Q.all().length, 0);
+});
+
+test('uploaded files are deduplicated by content, not by name', () => {
+  const up = (name, content) => {
+    const p = path.join(tmp, `${Math.random()}-${name}`);
+    fs.writeFileSync(p, content);
+    return Q.enqueue({ file: p, name, origin: 'web' });
+  };
+  const a = up('paper.pdf', '%PDF one');
+  const b = up('paper.pdf', '%PDF two');
+  const c = up('copy.pdf', '%PDF one');
+  assert.equal(a.duplicate, false);
+  assert.equal(b.duplicate, false, 'different PDFs with the same name are both kept');
+  assert.notEqual(a.item.id, b.item.id);
+  assert.equal(c.duplicate, true, 'same bytes under another name is a duplicate');
+  assert.equal(a.item.platform, 'pdf');
+});
+
+test('promote needs a captured, non-deep item', () => {
+  const q = Q.enqueue({ url: 'https://example.com/promote-me', origin: 'mcp' }).item;
+  assert.equal(Q.promote(q.id).ok, false, 'not captured yet');
+  assert.equal(Q.get(q.id).status, 'queued');
+  Q.save(Object.assign(Q.get(q.id), { status: 'done', tier: 'light', raw: 'raw/2026/11/x.raw.md' }));
+  const r = Q.promote(q.id);
+  assert.equal(r.ok, true);
+  assert.equal(Q.get(q.id).status, 'triaged');
+  assert.equal(Q.get(q.id).tier, 'deep');
+  assert.equal(Q.promote(q.id).ok, false, 'already deep');
+  assert.equal(Q.promote('nope').ok, false);
+});
+
+const init = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '0' } } };
+const call = (pathname, headers = {}) =>
+  fetch(`http://127.0.0.1:${config.mcpPort}${pathname}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
+    body: JSON.stringify(init),
+  });
+
+test('MCP over HTTP rejects everything while MCP_TOKEN is empty', async () => {
+  config.mcpToken = '';
+  assert.equal((await call('/mcp')).status, 401);
+  assert.equal((await call('/mcp', { authorization: 'Bearer ' })).status, 401);
+  assert.equal((await call('/mcp/')).status, 404);
+});
+
+test('MCP over HTTP accepts the token as a Bearer header or as the last path segment', async () => {
+  config.mcpToken = 'a'.repeat(48);
+  assert.equal((await call('/mcp', { authorization: `Bearer ${'a'.repeat(48)}` })).status, 200);
+  assert.equal((await call(`/mcp/${'a'.repeat(48)}`)).status, 200);
+  assert.equal((await call('/mcp', { authorization: 'Bearer wrong' })).status, 401);
+  assert.equal((await call(`/mcp/${'b'.repeat(48)}`)).status, 401);
+  assert.equal((await call(`/other/${'a'.repeat(48)}`)).status, 404);
+  config.mcpToken = '';
+});
+
+test('web markdown shows embedded HTML as text and drops dangerous link schemes', () => {
+  const html = toHtml('tweet <img src=x onerror=alert(1)> end\n\n<script>alert(1)</script>\n\n[a](javascript:alert(2)) [b](https://ok.example/) ![i](data:image/svg+xml,x) [[노트 이름|별칭]]', (n, a) => `<a class="wl" href="/n/${encodeURIComponent(n)}">${a}</a>`);
+  assert.ok(!/<img src=x/.test(html), html);
+  assert.ok(!/<script>/.test(html), html);
+  assert.ok(!/javascript:/i.test(html), html);
+  assert.ok(!/data:image/.test(html), html);
+  assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
+  assert.match(html, /<a href="https:\/\/ok\.example\/">b<\/a>/);
+  assert.match(html, /<a class="wl" href="\/n\/%EB%85%B8%ED%8A%B8%20%EC%9D%B4%EB%A6%84">별칭<\/a>/);
+});
+
+test('encoded link schemes are decoded before the scheme check', () => {
+  for (const bad of ['javascript:alert(1)', 'javascript&#58;alert(1)', 'javascript&#x3a;alert(1)', 'javascript&colon;alert(1)', 'java\tscript:alert(1)', ' JaVaScRiPt:x', 'data:text/html,x', 'vbscript:x', 'javascript&unknownref;alert(1)'])
+    assert.equal(safeHref(bad), false, bad);
+  for (const ok of ['https://ok.example/a:b', 'http://x.y', 'mailto:a@b.c', '/n/abc', '#top', '?q=1', 'notes/a.md', '/n/a:b'])
+    assert.equal(safeHref(ok), true, ok);
+  const html = toHtml('[x](javascript&#58;alert(1)) [y](javascript&colon;alert(1))');
+  assert.ok(!/href="javascript/i.test(html), html);
+});
+
+test('upload body is cut off by bytes read, not by Content-Length', async () => {
+  const big = new Uint8Array(52 * 1024 * 1024);
+  const form = new FormData();
+  form.append('file', new Blob([big]), 'big.pdf');
+  const res = await app.request('/upload', { method: 'POST', body: form, headers: { 'sec-fetch-site': 'same-origin' } });
+  assert.equal(res.status, 413);
+  const small = new FormData();
+  small.append('file', new Blob(['%PDF small']), 'small.pdf');
+  const ok = await app.request('/upload', { method: 'POST', body: small, headers: { 'sec-fetch-site': 'same-origin' } });
+  assert.equal(ok.status, 200);
+  const files = fs.readdirSync(path.join(process.env.STATE_DIR, 'uploads'));
+  assert.ok(files.some((f) => /^[0-9a-f-]{36}-small\.pdf$/.test(f)), files.join(','));
+});
+
+test('notify posts to the ntfy topic with the access token', async () => {
+  ntfyHits.length = 0;
+  await notify('저장됨: 테스트 글');
+  assert.equal(ntfyHits.length, 1);
+  assert.equal(ntfyHits[0].url, '/pipe-test');
+  assert.equal(ntfyHits[0].auth, 'Bearer tk_test');
+  assert.equal(ntfyHits[0].body, '저장됨: 테스트 글');
+});

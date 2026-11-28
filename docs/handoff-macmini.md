@@ -9,10 +9,10 @@
 
 | | 맥미니 | 개발용 노트북 |
 |---|---|---|
-| 역할 | **운영, 24시간**. 수집·증류·reflect, 텔레그램 봇, 웹 UI·MCP 제공 | 개발. 코드 수정·테스트·푸시, MCP로 지식 검색 |
+| 역할 | **운영, 24시간**. 수집·증류·reflect, 웹 UI·MCP 제공(MCP는 Funnel로 Grok에 공개) | 개발. 코드 수정·테스트·푸시, MCP로 지식 검색 |
 | launchd 서비스 | `./scripts/setup.sh`로 등록 | **등록하지 않는다** (`setup.sh`를 실행하지 않는다) |
 | knowledge 저장소 쓰기 | 유일한 쓰기 주체 (PLAN D3) | 쓰지 않는다 |
-| 텔레그램 봇 토큰 | 운영 토큰 | 비우거나 시험용 봇. 같은 토큰을 두 기기에서 돌리면 409 충돌 |
+| 알림·공개 MCP | `NTFY_TOPIC`·`NTFY_TOKEN`, Tailscale Funnel(:8443), Grok 커넥터 | ntfy 비움(로그로만), Funnel 켜지 않음 |
 | 데이터 | 기본 `data/` | 시험용 경로(`STATE_DIR`, `KNOWLEDGE_DIR` 등) |
 
 코드 흐름: 노트북에서 수정 → `npm test` → `main` 푸시 → GitHub Actions 통과 → 맥미니에서 반영(아래 3절).
@@ -24,7 +24,7 @@
 | `e209111` | `CLAUDE.md` 추가 | 없음 |
 | `b73b83d` | `npm audit fix` (hono node-server, MCP SDK, body-parser, fast-uri) | `npm ci` 필요. 웹 UI·MCP 동작은 노트북에서만 확인 |
 | `670a9af` | Defuddle 0.19.4→0.19.13: 위키백과 이미지가 설명 페이지(`/wiki/File:`)로 저장되던 문제. 이미지 주소 정규식이 괄호에서 잘리던 문제 | 새로 수집하는 글부터 적용. 기존 글의 깨진 이미지는 재수집해야 고쳐짐 |
-| `b7e3b80` | 재시작 안정성: 끊긴 단계의 미커밋 파일을 다음 단계가 되돌림(`recoverInterrupted`), 재부팅 뒤 PID 재사용 잠금 정리, 시작 시 밀린 증류 처리. **기존 버그 2개**: `initKnowledge`가 `git add -A`로 끊긴 작업까지 커밋, `gitRevert`가 승인된 대화 노트를 지움 | 재시작 후 첫 단계에서 끊긴 파일이 있으면 정리하고 텔레그램 ♻️ 알림 |
+| `b7e3b80` | 재시작 안정성: 끊긴 단계의 미커밋 파일을 다음 단계가 되돌림(`recoverInterrupted`), 재부팅 뒤 PID 재사용 잠금 정리, 시작 시 밀린 증류 처리. **기존 버그 2개**: `initKnowledge`가 `git add -A`로 끊긴 작업까지 커밋, `gitRevert`가 승인된 대화 노트를 지움 | 재시작 후 첫 단계에서 끊긴 파일이 있으면 정리하고 ♻️ 알림 |
 | `7f93019` | `doctor` / `backup` / `restore`, `STATE_DIR`, `scripts/setup.sh [백업]` (`setup-macmini.sh`는 호환용) | `STATE_DIR` 기본값이 기존과 같은 `data/`라 옮길 것 없음 |
 | `5b2ae1f` | Ollama 모델이 없을 때(404) 재시도 없이 다음 프로바이더로, `ollama pull` 안내 | 없음(모델이 있으면 동작 동일) |
 
@@ -50,17 +50,25 @@ npm run cli -- verify     # 아래 3-2 참고
 - [ ] **자동 로그인**: 서비스는 사용자 세션의 LaunchAgent라 재부팅 후 로그인 화면에 멈추면 시작되지 않는다. 시스템 설정 → 사용자 및 그룹 → 자동 로그인.
   - FileVault가 켜져 있으면 자동 로그인이 안 된다. 끌지 말지는 **사용자 결정 대기**. 계획된 재시작은 `sudo fdesetup authrestart`.
 - [ ] GitHub 백업: `./scripts/connect-github.sh`, `.env`의 `GIT_PUSH=1`. git 밖 상태는 가끔 `npm run cli -- backup`.
-- [ ] 원격 접근: README "MCP 연결"의 `tailscale serve` 두 줄, `.env`의 `MCP_PUBLIC_URL`.
+- [ ] 원격 접근: 웹 UI는 `tailscale serve --bg 4321`(tailnet 전용).
+- [ ] **Grok 진입점(D19·D14b)**: 텔레그램 봇은 없어졌다. 반영 후 순서대로.
+  1. `npm ci`(grammy 제거) → 서비스 재시작.
+  2. `.env`에서 `TELEGRAM_*` 줄 삭제, `NTFY_TOPIC`·`NTFY_TOKEN` 추가(README "알림").
+  3. `/ops`에서 MCP 토큰 생성(**토큰이 없으면 MCP HTTP는 전부 거부**).
+  4. `tailscale funnel --bg --https=8443 4322`, 예전 `tailscale serve --https=9446` 정리, `.env`의 `MCP_PUBLIC_URL`을 8443 주소로.
+  5. grok.com/connectors에 등록(README "Grok 연결"). 헤더를 못 넣으면 주소 끝에 토큰.
+  6. 노트북 Claude Code의 MCP 등록 주소도 8443으로 바꾼다.
+  7. `npm run cli -- doctor`.
 - [ ] 로그인: `npm run login`(X·LinkedIn), agy·codex·claude 각각 한 번 실행.
 - [ ] 마지막에 `npm run cli -- doctor`가 ❌ 0건인지 확인.
 
 ### 3-4. 노트북 쪽 (맥미니 설정 후)
 - [ ] 노트북 Claude Code에 맥미니 MCP 등록(README "MCP 연결"). knowledge-first 정책 검색이 이 경로로 동작한다.
-- [ ] 노트북 `.env`는 시험용 경로, 텔레그램 토큰 없음, `GIT_PUSH=0`.
+- [ ] 노트북 `.env`는 시험용 경로, ntfy 비움, `GIT_PUSH=0`.
 
 ## 4. 결정 대기 (제안만 됨, 구현 안 함)
 1. **`scripts/deploy.sh`**: 맥미니에서 pull → CI 통과 확인 → `npm ci` → 재시작 → `doctor`를 한 번에.
-2. **운영 기기 표시**: `.env`에 `PIPELINE_ROLE=production`이 없으면 `serve`·`setup.sh`가 거부. 노트북에서 실수로 운영 봇을 띄우는 것을 막는다.
+2. **운영 기기 표시**: `.env`에 `PIPELINE_ROLE=production`이 없으면 `serve`·`setup.sh`가 거부. 노트북에서 실수로 운영 서비스를 띄우는 것을 막는다.
 3. **`.env.development.example`**: 노트북용 개발 설정 예시. `.env*` 파일이라 만들기 전에 사람에게 묻는다(상위 폴더 `TEAM.md` 규칙).
 4. FileVault와 자동 로그인 중 무엇을 택할지(3-3).
 
@@ -68,7 +76,7 @@ npm run cli -- verify     # 아래 3-2 참고
 - 맥미니 실제 운영 상태: 노트북에서 맥미니에 접근할 경로가 없었다. 위 3절로 확인한다.
 - 의존성 업데이트 후 웹 UI·MCP는 노트북의 임시 데이터로만 확인했다(정상).
 - `setup.sh` 자체는 노트북에서 실행하지 않았다(모델 다운로드·launchd 등록 때문). 문법 검사와 단계별 명령만 확인.
-- 텔레그램 봇, Imgur 업로드, PDF(`pdftotext`), X·LinkedIn 로그인 수집은 이번에 시험하지 않았다.
+- Grok 커넥터 실제 등록(Funnel 8443 포트, 주소 끝 토큰 방식은 xAI 문서에 없음), ntfy 실제 수신, Imgur 업로드, PDF(`pdftotext`), X·LinkedIn 로그인 수집은 이번에 시험하지 않았다.
 - 노트북에서는 Ollama `qwen3:14b`(분류)·`bge-m3`(임베딩)으로 로컬 분류와 의미 검색이 동작함을 확인했다.
 
 ## 6. 참고: T3 Code로 여러 기기를 다룰 때 (2026-11-28 조사)

@@ -22,8 +22,12 @@ export const config = {
   mcpPort: Number(env.MCP_PORT || 4322),
   mcpToken: env.MCP_TOKEN || '',
   mcpPublicUrl: env.MCP_PUBLIC_URL || '',
-  telegramToken: env.TELEGRAM_BOT_TOKEN || '',
-  telegramAllowed: list(env.TELEGRAM_ALLOWED_CHAT_IDS, ''),
+  /** 알림(ntfy). 토픽이 비면 알림은 로그에만 남는다 */
+  ntfy: {
+    url: (env.NTFY_URL || 'https://ntfy.sh').replace(/\/+$/, ''),
+    topic: env.NTFY_TOPIC || '',
+    token: env.NTFY_TOKEN || '',
+  },
   imgur: {
     clientId: env.IMGUR_CLIENT_ID || '',
     clientSecret: env.IMGUR_CLIENT_SECRET || '',

@@ -8,13 +8,14 @@ import { config } from '../config.ts';
 import { LoginRequired, closeBrowser, download, render } from '../capture/browser.ts';
 import { fromClipperMd, fromFxTwitter, fromHtml, fromPdf, type Extracted } from '../capture/extract.ts';
 import { storeFile, storeImages } from '../capture/assets.ts';
+import { BlockedUrlError, assertPublicHost, guardedFetch } from '../url-guard.ts';
 
 const loginAlerted = new Set<string>();
 
 async function isPdf(url: string) {
   try {
-    const r = await fetch(url, { method: 'HEAD', redirect: 'follow', signal: AbortSignal.timeout(10000) });
-    return /application\/pdf/.test(r.headers.get('content-type') || '');
+    const r = await guardedFetch(url, { method: 'HEAD', timeoutMs: 10000 });
+    return /application\/pdf/.test(String(r.headers['content-type'] || ''));
   } catch {
     return false;
   }
@@ -28,6 +29,7 @@ async function extract(item: Q.Item): Promise<Extracted & { pdf?: string; source
     if (/\.md$/i.test(name)) return fromClipperMd(buf.toString('utf8'));
     return await fromHtml(buf.toString('utf8'), item.url);
   }
+  await assertPublicHost(item.url);
   if (item.platform === 'pdf') {
     const { buf } = await download(item.url);
     return { ...fromPdf(buf, decodeURIComponent(path.basename(new URL(item.url).pathname)).replace(/\.pdf$/i, '')), pdf: storeFile(item.id, buf, 'source.pdf') };
@@ -87,7 +89,7 @@ export async function captureOne(item: Q.Item): Promise<boolean> {
     Object.assign(item, { status: 'captured', raw: rel, title: x.title, error: undefined });
     Q.save(item);
     const warn = quality === 'partial' ? '\n⚠️ 본문이 짧습니다(부분 저장). 필요하면 Web Clipper 파일로 다시 보내 주세요.' : '';
-    await notify(`저장됨: ${x.title.slice(0, 80)}\n${item.platform} · 이미지 ${images.length} · ${x.extractor}${warn}`, item.chat_id);
+    await notify(`저장됨: ${x.title.slice(0, 80)}\n${item.platform} · 이미지 ${images.length} · ${x.extractor}${warn}`);
     return true;
   } catch (e: any) {
     if (e instanceof LoginRequired) {
@@ -100,14 +102,14 @@ export async function captureOne(item: Q.Item): Promise<boolean> {
       return false;
     }
     log('capture 실패', item.url, e.message);
-    if (item.attempts < 2) {
+    if (item.attempts < 2 && !(e instanceof BlockedUrlError)) {
       item.error = e.message;
       Q.save(item);
       return false;
     }
     Object.assign(item, { status: 'failed', error: e.message });
     Q.save(item);
-    await notify(`❌ 추출 실패: ${item.url}\n${e.message}\n→ 그 기기의 Web Clipper로 "파일로 저장" 후 봇에 보내 주세요.`, item.chat_id);
+    await notify(`❌ 추출 실패: ${item.url}\n${e.message}\n→ 그 기기의 Web Clipper로 "파일로 저장" 후 웹 UI 홈의 파일 수집으로 올려 주세요.`);
     return false;
   }
 }

@@ -1,10 +1,10 @@
 # Info Processing
 
-텔레그램으로 URL을 보내면 맥미니가 원문을 그대로 저장하고(Defuddle = Obsidian Web Clipper 엔진), AI가 원자 노트와 주제 지도로 증류한다. 사람은 웹 UI로, AI는 MCP로 꺼내 쓴다. 설계와 결정 기록은 [PLAN.md](PLAN.md)에 있다.
+Grok에게 URL을 주며 저장해 달라고 하면(MCP 커넥터) 맥미니가 원문을 그대로 저장하고(Defuddle = Obsidian Web Clipper 엔진), AI가 원자 노트와 주제 지도로 증류한다. 사람은 웹 UI로, AI는 MCP로 꺼내 쓴다. 설계와 결정 기록은 [PLAN.md](PLAN.md)에 있다.
 
 ## 요구 사항
 - macOS 상시 실행 기기(맥미니 권장), Node.js 22.18 이상
-- 텔레그램 봇 토큰, Tailscale(원격 접근 시)
+- Tailscale(원격 접근·Grok 연결용 Funnel), 유료 Grok 플랜(커스텀 커넥터), 알림을 받을 ntfy 앱(선택)
 - LLM CLI 중 하나 이상: Antigravity(agy), Codex, Claude Code, Ollama
 - 공개 웹 글·PDF 전용. 사내·비공개 정보는 넣지 않는다
 
@@ -22,7 +22,7 @@ pipeline (이 저장소, 코드)          data/ (맥미니 로컬, git 제외)
 ## 명령
 | 명령 | 하는 일 |
 |---|---|
-| `npm run serve` | 상주 실행: 텔레그램 봇 + 웹 UI(:4321) + MCP HTTP(:4322) + 일정 |
+| `npm run serve` | 상주 실행: 웹 UI(:4321) + MCP HTTP(:4322, Grok 진입점) + 일정 |
 | `npm run cli -- add <url> [--deep] [--memo 메모]` | 대기열에 추가 |
 | `npm run cli -- capture` / `process` / `reflect` / `run` | 단계별 또는 전 단계 즉시 실행 |
 | `npm run cli -- index` | 색인 재생성 (`rm data/index.db` 후 실행해도 완전 복원) |
@@ -41,14 +41,16 @@ pipeline (이 저장소, 코드)          data/ (맥미니 로컬, git 제외)
 | 수시 | 새 URL 수집(스크립트) 직후 분류·증류·노트 생성까지 즉시 처리 | 수집은 스크립트, 분류·증류는 Ollama → agy → Codex → Claude |
 | 12:00 · 19:00 · 02:00 | 누락·밀린 항목 분류 + reduce 복구 배치 | Ollama → agy → Codex → Claude |
 | 03:30 | reflect + reweave (증분) | Claude (한도면 다음 날로) |
-| 08:00 | 일일 상태 + 최근 3일 품질 진단 알림 (텔레그램) | 스크립트 |
+| 08:00 | 일일 상태 + 최근 3일 품질 진단 알림 (ntfy) | 스크립트 |
 | 08:10 | 로그인 대기 항목 재시도 | 스크립트 |
 
 ## 수집 방법
-- **텔레그램**: 봇에 URL 전송. 여러 개 가능. 앞에 `!`를 붙이면 "깊게". URL 외 텍스트는 메모. 아이폰은 공유 시트 → 텔레그램.
-- **파일**: PDF, Web Clipper로 "파일로 저장"한 `.md`, `.html`을 봇에 보낸다(20MB 이하). 캡션에 `!`를 붙이면 깊게.
-- **웹 UI**: 홈 상단 입력칸.
-- **MCP**: `capture_url` 도구.
+- **Grok**(주 진입점): 커넥터를 켠 대화에서 "이거 저장해 줘 <URL>"처럼 말한다. Grok이 `capture_url`을 부른다. "깊게"·"자세히"라고 하면 깊게 증류, URL 외에 덧붙인 말은 메모가 된다. 연결 방법은 아래 [Grok 연결](#grok-연결-tailscale-funnel).
+- **파일**: PDF, Web Clipper로 "파일로 저장"한 `.md`, `.html`은 웹 UI 홈의 **파일 수집**으로 올린다(50MB 이하). 같은 내용의 파일은 이름이 달라도 한 번만 받는다.
+- **웹 UI**: 홈 상단 URL 입력칸.
+- **MCP**(Claude Code·ChatGPT 등): `capture_url` 도구.
+
+수집 URL은 공개 웹(`http`·`https`)만 받는다. `file://`, `localhost`, 사설·Tailscale IP, `*.ts.net`·`*.local` 같은 내부 주소는 대기열에 넣지 않고, 리다이렉트로 내부 주소에 닿아도 버린다(MCP가 공개 인터넷에 열려 있어 프롬프트 인젝션으로 로컬 파일이나 내부 서비스를 수집시키는 것을 막는다).
 
 ## MCP 연결 (Tailscale 안에서)
 서버는 `HOST=127.0.0.1`로 맥미니 안에서만 열고, 다른 기기 접근은 `tailscale serve`가 tailnet 전용 HTTPS로 중계한다.
@@ -64,6 +66,23 @@ claude mcp add --transport http knowledge https://<맥미니>.<tailnet>.ts.net:9
 claude mcp add knowledge -- node /path/to/info-processing/src/cli.ts mcp
 ```
 도구: `search`, `get_note`, `get_source`, `list_topics`, `get_backlinks`, `list_recent`, `capture_url`, `promote`, `status`
+
+## Grok 연결 (Tailscale Funnel)
+Grok 커넥터는 xAI 서버가 MCP에 직접 접속하므로 **공개 인터넷 주소**가 필요하다(사설 주소는 거부). Tailscale Funnel로 MCP 포트만 공개하고, 웹 UI는 계속 tailnet 전용으로 둔다.
+```bash
+# 맥미니: MCP(4322)만 공개. Funnel이 쓸 수 있는 포트는 443·8443·10000뿐이라 8443을 쓴다(443은 tailnet 전용 웹 UI)
+tailscale funnel --bg --https=8443 4322      # → https://<맥미니>.<tailnet>.ts.net:8443/mcp (tailnet 안에서도 같은 주소)
+tailscale serve --https=9446 off             # 예전 tailnet 전용 MCP 주소를 쓰고 있었다면 정리
+tailscale funnel status                      # 4322만 공개됐는지 확인
+# .env: MCP_PUBLIC_URL=https://<맥미니>.<tailnet>.ts.net:8443/mcp
+```
+1. 웹 UI 운영 화면(`/ops`)에서 **새 토큰 생성·복사**. **MCP_TOKEN이 없으면 MCP(HTTP)는 모든 요청을 거부한다.**
+2. grok.com/connectors → New Connector → Custom → 서버 주소 입력.
+   - 고정 헤더(API 키)를 넣을 수 있으면: `https://<맥미니>.<tailnet>.ts.net:8443/mcp` + `Authorization: Bearer <MCP_TOKEN>`
+   - 넣을 수 없으면: `https://<맥미니>.<tailnet>.ts.net:8443/mcp/<MCP_TOKEN>` (주소 자체가 비밀번호다. 남에게 보이지 않게 한다)
+3. Grok 대화에서 커넥터를 켜고 `status` 도구로 연결을 확인한 뒤 URL을 하나 저장해 본다.
+
+토큰을 바꾸면(`/ops`) 기존 커넥터는 바로 끊기므로 Grok에서 주소나 키를 다시 넣는다. xAI 문서는 ngrok·Cloudflare 터널만 예로 들고, Funnel의 8443 포트와 주소 끝 토큰 방식은 문서에 없다. 처음 등록할 때 실제로 되는지 확인한다.
 
 ## ChatGPT 연결 (OpenAI Secure MCP Tunnel)
 ChatGPT 서버는 tailnet 주소에 접근할 수 없고, 고정 토큰(Bearer) 인증도 보내지 못한다(OAuth 또는 인증 없음만 지원). 그래서 OpenAI의 `tunnel-client`가 맥미니에서 MCP를 **로컬 연결(stdio)**로 직접 띄우고, OpenAI 쪽으로 나가는 연결로만 중계한다. 인터넷에 포트를 열지 않는다.
@@ -84,10 +103,17 @@ ChatGPT 서버는 tailnet 주소에 접근할 수 없고, 고정 토큰(Bearer) 
 git clone https://github.com/dataofmen/info-processing.git && cd info-processing
 ./scripts/setup.sh             # 의존성·Ollama 모델·초기화·launchd 등록·점검(doctor)
 npm run login                  # 자동화 브라우저 로그인
-vi .env                        # 텔레그램 토큰·허용 chat ID, MCP_TOKEN, MCP_PUBLIC_URL (HOST는 127.0.0.1 유지)
+vi .env                        # NTFY_TOPIC·NTFY_TOKEN, MCP_PUBLIC_URL (HOST는 127.0.0.1 유지. MCP_TOKEN은 /ops에서 생성)
 ./scripts/connect-github.sh    # (선택) knowledge·assets 비공개 저장소 생성·연결
 ```
-비밀값(텔레그램 토큰, Imgur, MCP 토큰)은 `.env`에만 둔다. `.env`는 git에도 백업에도 들어가지 않는다.
+비밀값(ntfy 토픽·토큰, Imgur, MCP 토큰)은 `.env`에만 둔다. `.env`는 git에도 백업에도 들어가지 않는다.
+
+## 알림 (ntfy)
+일일 상태, 저장 완료, 추출 실패, 재로그인 필요, 단계 오류를 휴대폰 ntfy 앱으로 받는다. `NTFY_TOPIC`이 비면 알림은 로그(`data/serve.log`)에만 남는다.
+1. ntfy 앱 설치 → 계정 생성 → 추측하기 어려운 토픽 이름을 정하고 구독한다(예: `openssl rand -hex 12`). ntfy.sh 공개 서버의 토픽은 이름만 알면 누구나 읽을 수 있다.
+2. ntfy.sh 계정에서 액세스 토큰을 만들고 토픽을 비공개로 예약한다.
+3. `.env`: `NTFY_TOPIC=<토픽>`, `NTFY_TOKEN=tk_...` (직접 운영하는 ntfy 서버라면 `NTFY_URL`도)
+4. `launchctl kickstart -k gui/$(id -u)/com.hm.info-pipeline`
 
 ## 다시 시작
 ```bash
@@ -95,7 +121,7 @@ launchctl kickstart -k gui/$(id -u)/com.hm.info-pipeline   # 서비스 재시작
 npm run cli -- doctor                                       # 무엇이 빠졌는지 점검
 ```
 재시작·정전·강제 종료 뒤에도 따로 손볼 것은 없다.
-- 단계가 중간에 끊겨 커밋 안 된 `raw/`·`notes/`·`topics/`는 다음 단계 시작 때 되돌리고 그 글을 다시 처리한다(텔레그램 ♻️ 알림). 승인된 대화 노트와 `self/`는 건드리지 않는다.
+- 단계가 중간에 끊겨 커밋 안 된 `raw/`·`notes/`·`topics/`는 다음 단계 시작 때 되돌리고 그 글을 다시 처리한다(♻️ 알림). 승인된 대화 노트와 `self/`는 건드리지 않는다.
 - 재부팅 뒤 남은 잠금은 자동으로 정리한다.
 - 수집만 되고 증류를 기다리던 글은 서비스가 켜지자마자 처리한다. 그날 이미 지난 일정(reflect·일일 알림)은 다시 돌리지 않는다.
 
@@ -122,7 +148,7 @@ npm run login
 ```
 - 백업 파일에는 메모와 대화 후보가 들어 있어 권한 600으로 만든다. 옮긴 뒤 지운다.
 - 이미 상태가 있는 기기에는 복원하지 않는다. 덮어쓰려면 `restore <파일> --force`(knowledge·assets 저장소는 이미 있으면 그대로 둔다).
-- 같은 텔레그램 봇 토큰으로 두 기기가 동시에 돌면 텔레그램이 충돌 오류(409)를 내고 한쪽만 메시지를 받는다. 옛 기기의 서비스를 꼭 멈춘다.
+- 두 기기가 동시에 돌면 둘 다 같은 원격 저장소에 커밋한다. 옛 기기의 서비스를 꼭 멈추고, Funnel·Grok 커넥터 주소도 새 기기로 바꾼다.
 
 ## Imgur 연결 (선택)
 이미지를 문서 안에서 Imgur URL로 보여 주려면 계정 연결 토큰이 필요하다. 없으면 이미지는 맥미니에 저장되고 웹 UI에서만 보인다.
@@ -136,7 +162,7 @@ npm run login
 
 ## 설계 원칙 (요약)
 - 정본은 Markdown. DB·UI는 파생물이라 지워도 복원된다.
-- git에 쓰는 것은 맥미니 파이프라인 하나. MCP·웹·봇은 대기열에만 넣는다.
+- git에 쓰는 것은 맥미니 파이프라인 하나. MCP·웹은 대기열에만 넣는다.
 - LLM은 JSON만 돌려주고 파일은 코드가 쓴다. 어떤 모델이든 같은 검증을 거친다.
 - 사용량 제한은 실패가 아니라 "보류". 다음 프로바이더로 넘기거나 다음 실행으로 미룬다.
 - `raw/`는 불변. 주제 지도의 모든 목록 줄은 노트 링크를 가진다.
@@ -145,7 +171,7 @@ npm run login
 
 `/ops`에서 최근 3일 수집 성공률, 부분 저장률, 플랫폼별 실패·보류, 생성 원자 노트 수, 증류 provider, 검증 문제와 자동 개선 제안을 확인합니다. 08:00 일일 상태 알림에도 핵심 품질 지표와 우선 진단 1건이 포함됩니다.
 
-운영 화면 `/ops`에서 MCP 상태와 연결 방법, 외부/로컬 주소, Claude Code 등록 명령을 확인할 수 있습니다. 토큰 값은 화면에 노출하지 않습니다.
+운영 화면 `/ops`에서 MCP 상태와 연결 방법, 외부/로컬 주소, Claude Code·Grok 등록 방법을 확인할 수 있습니다. 토큰 값은 화면에 노출하지 않습니다.
 
 ## 라이선스
 MIT. [LICENSE](LICENSE) 참고.
