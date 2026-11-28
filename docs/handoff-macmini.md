@@ -43,16 +43,16 @@
 - launchd 서비스 등록·실행. ntfy 테스트 알림 전송(HTTP 200)
 - Tailscale: **웹 UI는 tailnet 전용 `https://<맥미니>:4321`**(443은 같은 맥미니의 다른 서비스가 쓰고 있어서 README 예시와 다르다), **MCP는 Funnel `https://<맥미니>:8443/mcp`**
 - 공개 인터넷에서 확인: MCP는 토큰 없거나 틀리면 401, 그 밖의 경로는 404, 웹 UI(:4321)와 443은 닿지 않음
+- MCP 토큰 생성(`/ops`). 공개 경로로 Bearer 헤더·주소 끝 토큰 모두 200, 도구 13개 확인
+- X 로그인: 수집 전용 프로필에 세션 쿠키 저장, 화면 없는 실행에서도 로그인 유지 확인. Google 로그인은 자동화 Chrome에서 막히므로 아이디·비밀번호로 로그인한다. LinkedIn은 쓰지 않는다(`npm run login`은 기본으로 X만 연다, PR #5)
+- 전원: 잠자기 꺼짐, 정전 후 자동 켜짐(`autorestart 1`), FileVault 켜짐(4절 결정)
 - `doctor`: 문제 0건
 
 ### 3-2. 사람이 할 일
-- [ ] **MCP 토큰**: tailnet 기기 브라우저로 웹 UI `/ops` → "새 토큰 생성·복사". 서비스 재시작 없이 바로 적용된다
-- [ ] **Grok 지식 봇**: 회사 도구(Slack·Linear·캘린더) 없이 **이 파이프라인 MCP 커넥터 하나만** 붙인 전용 봇(프로젝트)을 만든다. 하는 일은 URL·메모 수집, 지식 검색, 대화 지식 후보 검토. 후보 승인(`review_knowledge_candidate`)은 사람이 확인한 뒤에만 한다. 등록 방법은 README "Grok 연결"
-- [ ] **X·LinkedIn 로그인**: 맥미니 화면(또는 화면 공유)에서 `npm run login`
+- [ ] **Grok 지식 봇**: 회사 도구(Slack·Linear·캘린더) 없이 **이 파이프라인 MCP 커넥터 하나만** 붙인 전용 봇(프로젝트)을 만든다. 하는 일은 URL·메모 수집, 지식 검색, 대화 지식 후보 검토. 후보 승인(`review_knowledge_candidate`)은 사람이 확인한 뒤에만 한다. 등록 방법은 README "Grok 연결"(Grok의 "MCP 서버 추가" 화면에 헤더 칸이 있다: 키 `Authorization`, 값 `Bearer <토큰>`)
 - [ ] **Claude Code 로그인**: 맥미니에서 `claude` 실행 → `/login`. 끝나면 `.env`의 `LLM_REFLECT_ORDER`를 `claude`로 되돌려도 된다
 - [ ] (선택) agy 설치·로그인. 없으면 분류는 Ollama, 증류는 codex가 맡는다
 - [ ] (선택) Imgur: README "Imgur 연결"
-- [ ] FileVault와 자동 로그인 중 선택(4절). FileVault가 켜져 있어 재부팅하면 로그인 전까지 서비스가 멈춘다. 계획된 재시작은 `sudo fdesetup authrestart`
 - [ ] 노트북 Claude Code의 MCP 주소를 Funnel 주소(:8443)로 등록. 노트북 `.env`는 시험용 경로, ntfy 비움, `GIT_PUSH=0`
 
 ### 3-3. 코드 반영 (이후)
@@ -66,15 +66,22 @@ npm run cli -- doctor
 ### 3-4. 기존 데이터 점검
 `b7e3b80` 이전의 `initKnowledge` 버그 때문에, 중간에 끊긴 증류가 남긴 **반쯤 쓴 노트가 이미 커밋돼 있을 수 있다**. `npm run cli -- verify`에 `type 누락`·`title 누락`이 나오면 해당 커밋과 파일을 확인하고 사람이 판단해 정리한다. 자동으로 지우지 않는다.
 
-## 4. 결정 대기 (제안만 됨, 구현 안 함)
+## 4. 결정
+
+### 결정됨
+- **FileVault 유지, 자동 로그인 안 씀**(2026-11-28). 맥미니에 MCP·ntfy 토큰, GitHub 로그인, X 세션 쿠키, 다른 서비스의 SSH 키가 있어 도난·디스크 분리 시 노출을 막는 쪽을 택했다. 서비스가 몇 시간 멈춰도 받은 데이터는 그대로이고, 다시 켜지면 밀린 증류를 바로 처리한다.
+  - 예상 못 한 재부팅(정전·업데이트) 뒤에는 FileVault 잠금 화면에서 멈춘다. 맥미니 앞에서 비밀번호를 한 번 넣으면 그 사용자로 로그인되고 서비스가 시작된다. 같은 기기의 다른 서비스도 그때까지 멈춘다.
+  - 계획된 재시작은 `sudo fdesetup authrestart`(잠금 화면 없이 다시 켜짐).
+  - 매일 08:00 ntfy 상태 알림이 오지 않으면 멈춘 것으로 본다. 정전이 잦으면 FileVault를 끄기보다 UPS를 단다.
+
+### 결정 대기 (제안만 됨, 구현 안 함)
 1. **`scripts/deploy.sh`**: 맥미니에서 pull → CI 통과 확인 → `npm ci` → 재시작 → `doctor`를 한 번에.
 2. **운영 기기 표시**: `.env`에 `PIPELINE_ROLE=production`이 없으면 `serve`·`setup.sh`가 거부. 노트북에서 실수로 운영 서비스를 띄우는 것을 막는다.
 3. **`.env.development.example`**: 노트북용 개발 설정 예시. `.env*` 파일이라 만들기 전에 사람에게 묻는다(상위 폴더 `TEAM.md` 규칙).
-4. FileVault와 자동 로그인 중 무엇을 택할지(3-2).
 
 ## 5. 확인 못 한 것
 - Grok 커넥터 실제 등록(Funnel 8443 포트, 주소 끝 토큰 방식은 xAI 문서에 없음)과 Grok에서 `capture_url` → 수집 → 증류까지의 전체 흐름
-- 맥미니에서의 실제 수집(X·LinkedIn 로그인 전), PDF 수집, Imgur 업로드
+- 맥미니에서의 실제 수집(X 로그인은 됨, 실제 글 수집은 아직), PDF 수집, Imgur 업로드
 - ntfy는 전송 응답(200)까지만 확인. 휴대폰 수신은 사람이 확인
 
 ## 6. 참고: T3 Code로 여러 기기를 다룰 때 (2026-11-28 조사)
