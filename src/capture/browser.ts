@@ -106,8 +106,9 @@ export async function download(url: string): Promise<{ buf: Buffer; type: string
 /** 사람이 직접 로그인하는 창 (npm run login) */
 export async function loginSession() {
   const c = await context(false);
-  // Threads는 공개 글을 로그인 없이 받으므로 기본 목록에서 뺐다(필요하면 --threads)
-  const sites = ['https://x.com/login', 'https://www.linkedin.com/login'];
+  // 기본은 X만. LinkedIn은 쓸 때만(--linkedin), Threads는 공개 글을 로그인 없이 받으므로 필요할 때만(--threads)
+  const sites = ['https://x.com/login'];
+  if (process.argv.includes('--linkedin')) sites.push('https://www.linkedin.com/login');
   if (process.argv.includes('--threads')) sites.push('https://www.instagram.com/accounts/login/', 'https://www.threads.com/login');
   for (const s of sites) await (await c.newPage()).goto(s).catch(() => {});
   log('열린 탭에서 로그인한 뒤, 브라우저 창을 닫으세요.');

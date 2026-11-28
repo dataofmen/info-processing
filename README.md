@@ -28,7 +28,7 @@ pipeline (이 저장소, 코드)          data/ (맥미니 로컬, git 제외)
 | `npm run cli -- index` | 색인 재생성 (`rm data/index.db` 후 실행해도 완전 복원) |
 | `npm run cli -- verify` | 스키마·출처 링크·깨진 링크·raw 불변 검사 |
 | `npm run cli -- retry [--waiting]` | 실패(와 보류) 항목 재시도 |
-| `npm run login` | 자동화 브라우저에서 X·LinkedIn 로그인 (Threads는 공개 글을 로그인 없이 받음. 필요하면 `-- --threads`) |
+| `npm run login` | 자동화 브라우저에서 X 로그인 (LinkedIn은 `-- --linkedin`, Threads는 공개 글을 로그인 없이 받음. 필요하면 `-- --threads`) |
 | `npm run mcp` | MCP stdio 모드 (같은 기기의 에이전트용) |
 | `npm run imgur:auth [-- --check \| --test-upload]` | Imgur refresh token 발급·확인 |
 | `npm run cli -- doctor` | 설치·설정·저장소·대기열·도구 점검. 비밀값은 설정 여부만 표시 |
@@ -132,7 +132,7 @@ npm run cli -- doctor                                       # 무엇이 빠졌�
 | assets 저장소 | `data/assets` (git) | GitHub 원격에서 받거나 `backup --with-assets` |
 | 대기열·대화 후보·업로드·일정 기록 | `data/` (`STATE_DIR`) | 백업에 포함 |
 | 비밀값 | `.env` | **직접 옮긴다**(백업에 넣지 않음) |
-| X·LinkedIn 로그인 | `data/browser-profile` | 새 기기에서 `npm run login` |
+| X 로그인(LinkedIn은 쓸 때만) | `data/browser-profile` | 새 기기에서 `npm run login` |
 | 색인 | `data/index.db` | 옮기지 않음. 설치 때 다시 만든다 |
 
 ```bash
