@@ -35,11 +35,12 @@ Object.assign(process.env, {
   OLLAMA_URL: 'http://127.0.0.1:9',
 });
 
-const { assertPublicUrl, assertPublicHost, BlockedUrlError } = await import('../src/url-guard.ts');
+const { assertPublicUrl, assertPublicHost, BlockedUrlError, ipBlocked, guardedFetch, safeLookup } = await import('../src/url-guard.ts');
+const { guardProxy } = await import('../src/capture/guard-proxy.ts');
 const Q = await import('../src/queue.ts');
 const { config } = await import('../src/config.ts');
 const { mcpHttp } = await import('../src/mcp.ts');
-const { toHtml } = await import('../src/web/server.ts');
+const { toHtml, safeHref, app } = await import('../src/web/server.ts');
 const { notify } = await import('../src/notify.ts');
 const mcp = mcpHttp();
 test.after(() => {
@@ -61,6 +62,13 @@ test('only public http(s) URLs can be captured', async () => {
     'http://100.101.102.103:4321/', // Tailscale
     'https://macmini.tail1234.ts.net/',
     'http://[::1]:4321/',
+    'http://[::ffff:127.0.0.1]:4321/', // URL이 [::ffff:7f00:1]로 바꾼다
+    'http://[::ffff:7f00:1]/',
+    'http://[::ffff:a00:5]/', // 10.0.0.5
+    'http://[::ffff:6465:6667]/', // 100.101.102.103 (Tailscale)
+    'http://[64:ff9b::7f00:1]/', // NAT64 loopback
+    'http://[::7f00:1]/',
+    'http://[fe80::1]/',
     'http://[fd7a:115c:a1e0::1]/',
     'http://printer.local/',
     'http://intranet/',
@@ -68,7 +76,40 @@ test('only public http(s) URLs can be captured', async () => {
   ]) assert.throws(() => assertPublicUrl(bad), BlockedUrlError, bad);
   assert.equal(assertPublicUrl('https://example.com/a?b=1').hostname, 'example.com');
   assert.doesNotThrow(() => assertPublicUrl('http://93.184.216.34/'));
+  assert.doesNotThrow(() => assertPublicUrl('http://[::ffff:5db8:d822]/'), 'mapped public IPv4 stays allowed');
+  assert.doesNotThrow(() => assertPublicUrl('http://[2606:4700::1111]/'));
+  assert.equal(ipBlocked('::ffff:7f00:1'), true);
+  assert.equal(ipBlocked('2606:4700::1111'), false);
   await assert.rejects(assertPublicHost('http://localhost.localdomain.example.invalid.localhost/'), BlockedUrlError);
+});
+
+test('connections are checked where they are made: guarded fetch, lookup, and the Chrome proxy', async () => {
+  const internal = http.createServer((req, res) => res.end('internal secret'));
+  await new Promise((r) => internal.listen(0, '127.0.0.1', r));
+  const port = internal.address().port;
+  try {
+    await assert.rejects(guardedFetch(`http://127.0.0.1:${port}/`), BlockedUrlError);
+    await assert.rejects(guardedFetch(`http://localhost:${port}/`), BlockedUrlError);
+    await assert.rejects(new Promise((res, rej) => safeLookup('localhost', {}, (e) => (e ? rej(e) : res()))), BlockedUrlError);
+    await assert.rejects(assertPublicHost('https://no-such-host.invalid/'), BlockedUrlError, 'DNS failure is a rejection');
+
+    const proxy = new URL(await guardProxy());
+    // CONNECT(HTTPS·WebSocket 터널)로 내부 주소에 붙지 못한다
+    const status = await new Promise((resolve, reject) => {
+      const req = http.request({ host: proxy.hostname, port: proxy.port, method: 'CONNECT', path: `127.0.0.1:${port}` });
+      req.on('connect', (res, socket) => (socket.destroy(), resolve(res.statusCode)));
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(status, 403);
+    // 평문 HTTP 프록시 요청도 막힌다
+    const plain = await new Promise((resolve, reject) => {
+      http.get({ host: proxy.hostname, port: proxy.port, path: `http://localhost:${port}/` }, (res) => (res.resume(), resolve(res.statusCode))).on('error', reject);
+    });
+    assert.equal(plain, 403);
+  } finally {
+    internal.close();
+  }
 });
 
 test('enqueue refuses internal URLs and keeps them out of the queue', () => {
@@ -140,6 +181,29 @@ test('web markdown shows embedded HTML as text and drops dangerous link schemes'
   assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
   assert.match(html, /<a href="https:\/\/ok\.example\/">b<\/a>/);
   assert.match(html, /<a class="wl" href="\/n\/%EB%85%B8%ED%8A%B8%20%EC%9D%B4%EB%A6%84">별칭<\/a>/);
+});
+
+test('encoded link schemes are decoded before the scheme check', () => {
+  for (const bad of ['javascript:alert(1)', 'javascript&#58;alert(1)', 'javascript&#x3a;alert(1)', 'javascript&colon;alert(1)', 'java\tscript:alert(1)', ' JaVaScRiPt:x', 'data:text/html,x', 'vbscript:x', 'javascript&unknownref;alert(1)'])
+    assert.equal(safeHref(bad), false, bad);
+  for (const ok of ['https://ok.example/a:b', 'http://x.y', 'mailto:a@b.c', '/n/abc', '#top', '?q=1', 'notes/a.md', '/n/a:b'])
+    assert.equal(safeHref(ok), true, ok);
+  const html = toHtml('[x](javascript&#58;alert(1)) [y](javascript&colon;alert(1))');
+  assert.ok(!/href="javascript/i.test(html), html);
+});
+
+test('upload body is cut off by bytes read, not by Content-Length', async () => {
+  const big = new Uint8Array(52 * 1024 * 1024);
+  const form = new FormData();
+  form.append('file', new Blob([big]), 'big.pdf');
+  const res = await app.request('/upload', { method: 'POST', body: form, headers: { 'sec-fetch-site': 'same-origin' } });
+  assert.equal(res.status, 413);
+  const small = new FormData();
+  small.append('file', new Blob(['%PDF small']), 'small.pdf');
+  const ok = await app.request('/upload', { method: 'POST', body: small, headers: { 'sec-fetch-site': 'same-origin' } });
+  assert.equal(ok.status, 200);
+  const files = fs.readdirSync(path.join(process.env.STATE_DIR, 'uploads'));
+  assert.ok(files.some((f) => /^[0-9a-f-]{36}-small\.pdf$/.test(f)), files.join(','));
 });
 
 test('notify posts to the ntfy topic with the access token', async () => {

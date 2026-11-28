@@ -8,14 +8,14 @@ import { config } from '../config.ts';
 import { LoginRequired, closeBrowser, download, render } from '../capture/browser.ts';
 import { fromClipperMd, fromFxTwitter, fromHtml, fromPdf, type Extracted } from '../capture/extract.ts';
 import { storeFile, storeImages } from '../capture/assets.ts';
-import { BlockedUrlError, assertPublicHost } from '../url-guard.ts';
+import { BlockedUrlError, assertPublicHost, guardedFetch } from '../url-guard.ts';
 
 const loginAlerted = new Set<string>();
 
 async function isPdf(url: string) {
   try {
-    const r = await fetch(url, { method: 'HEAD', redirect: 'follow', signal: AbortSignal.timeout(10000) });
-    return /application\/pdf/.test(r.headers.get('content-type') || '');
+    const r = await guardedFetch(url, { method: 'HEAD', timeoutMs: 10000 });
+    return /application\/pdf/.test(String(r.headers['content-type'] || ''));
   } catch {
     return false;
   }

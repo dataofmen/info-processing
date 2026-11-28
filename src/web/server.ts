@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { serve } from '@hono/node-server';
 import { Marked } from 'marked';
 import { config } from '../config.ts';
@@ -48,10 +50,21 @@ ${h.snippet || h.summary ? `<div class="rs">${esc(String(h.snippet || h.summary)
 <div class="rm">${h.platform ? esc(h.platform) + ' · ' : ''}${date(h.created)}${extra}</div></a></li>`;
 }
 
-/** 스킴이 없거나(상대 경로) http·https·mailto 인 주소만 링크로 둔다. javascript:·data: 등은 막는다 */
-const safeHref = (href: unknown) => {
-  const h = String(href ?? '').trim();
-  return !/^[a-z][a-z0-9+.-]*:/i.test(h) || /^(https?|mailto):/i.test(h);
+const NAMED_REF: Record<string, string> = { colon: ':', tab: '\t', newline: '\n', sol: '/', period: '.', amp: '&', lpar: '(', rpar: ')', num: '#', quest: '?' };
+
+/**
+ * 스킴이 없거나(상대 경로) http·https·mailto 인 주소만 링크로 둔다. javascript:·data: 등은 막는다.
+ * 브라우저처럼 문자 참조(&#58; &colon;)를 풀고 제어 문자·공백을 지운 뒤에 본다(javascript&#58;… 우회 방지).
+ */
+export const safeHref = (href: unknown) => {
+  const h = String(href ?? '')
+    .replace(/&#x([0-9a-f]+);?/gi, (_, x) => String.fromCodePoint(parseInt(x, 16) || 0xfffd))
+    .replace(/&#(\d+);?/g, (_, d) => String.fromCodePoint(Number(d) || 0xfffd))
+    .replace(/&([a-z]+);/gi, (all, n) => NAMED_REF[n.toLowerCase()] ?? all)
+    .replace(/[\u0000-\u0020\u007f]/g, '');
+  const scheme = h.match(/^([^/?#]*?):/)?.[1];
+  if (scheme === undefined) return !/&[a-z]+;/i.test(h.split(/[/?#]/)[0]); // 풀지 못한 참조가 스킴 자리에 있으면 막는다
+  return /^(https?|mailto)$/i.test(scheme);
 };
 
 /**
@@ -88,7 +101,7 @@ function renderMarkdown(body: string) {
   });
 }
 
-const app = new Hono();
+export const app = new Hono();
 
 app.use('*', async (c, next) => {
   try {
@@ -178,15 +191,17 @@ app.post('/capture', async (c) => {
 
 /** 파일 수집: PDF, Web Clipper로 "파일로 저장"한 .md, .html (텔레그램 봇 파일 수집을 대신한다) */
 const UPLOAD_MAX = 50 * 1024 * 1024;
-app.post('/upload', async (c) => {
+// 본문을 다 읽기 전에 실제 바이트 수로 끊는다(Content-Length를 믿지 않는다). 폼 필드·경계 몫으로 여유를 둔다
+const uploadLimit = bodyLimit({ maxSize: UPLOAD_MAX + 1024 * 1024, onError: (c) => done(c, '50MB를 넘는 파일은 받지 않습니다', 'PDF라면 URL로 수집해 주세요', 413) });
+app.post('/upload', uploadLimit, async (c) => {
   const f = await c.req.parseBody();
   const file = f.file;
   if (!(file instanceof File) || !file.size) return done(c, '파일을 골라 주세요', 'PDF, .md(Web Clipper), .html', 400);
   if (!/\.(pdf|md|html?)$/i.test(file.name)) return done(c, 'PDF, .md(Web Clipper), .html 파일만 받습니다', file.name, 400);
   if (file.size > UPLOAD_MAX) return done(c, '50MB를 넘는 파일은 받지 않습니다', 'PDF라면 URL로 수집해 주세요', 400);
   ensureDir(config.uploadsDir);
-  const local = path.join(config.uploadsDir, `${Date.now()}-${file.name.replace(/[^\w.\-가-힣]/g, '_')}`);
-  fs.writeFileSync(local, Buffer.from(await file.arrayBuffer()));
+  const local = path.join(config.uploadsDir, `${randomUUID()}-${file.name.replace(/[^\w.\-가-힣]/g, '_')}`);
+  fs.writeFileSync(local, Buffer.from(await file.arrayBuffer()), { flag: 'wx' });
   const r = Q.enqueue({ file: local, name: file.name, memo: String(f.memo || '') || undefined, forceDeep: !!f.deep, origin: 'web' });
   if (r.duplicate) fs.rmSync(local, { force: true }); // 같은 내용이 이미 있으면 새로 받은 파일은 남기지 않는다
   return done(c, resultMessage(r), file.name);
