@@ -7,6 +7,11 @@ import { readDoc, walk } from './util.ts';
 export const LINK_RE = /\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]*))?\]\]/g;
 export const linksOf = (body: string) => [...body.matchAll(LINK_RE)].map((m) => m[1].trim());
 
+/** claim 사이의 유형 관계 속성(D23). 값은 `"[[이름]]"` 문자열의 리스트만: 별칭·머리글·중첩 객체는 받지 않는다 */
+export const RELATION_TYPES = ['upstream', 'symmetry_pair', 'contradicts'] as const;
+const WIKILINK_ONLY = /^\[\[([^\[\]|#]+)\]\]$/;
+export const relationTarget = (v: unknown) => (typeof v === 'string' ? v.match(WIKILINK_ONLY)?.[1].trim() : undefined);
+
 /** basename → 상대경로 */
 export function nameMap(): Map<string, string> {
   const m = new Map<string, string>();
@@ -53,6 +58,21 @@ export function verifyAll(opts: { only?: string[] } = {}): string[] {
     if (data.type === 'claim') {
       if (!Array.isArray(data.sources) || !data.sources.length) problems.push(`출처 누락: ${rel}`);
       else for (const s of data.sources) if (!links.includes(s)) problems.push(`출처 링크 누락: ${rel} (${s})`);
+      for (const key of RELATION_TYPES) {
+        if (data[key] === undefined) continue;
+        if (!Array.isArray(data[key])) {
+          problems.push(`관계 형식 오류: ${rel} (${key}는 "[[이름]]" 리스트여야 함)`);
+          continue;
+        }
+        for (const v of data[key]) {
+          const target = relationTarget(v);
+          const to = target && names.get(target);
+          if (!target) problems.push(`관계 형식 오류: ${rel} (${key}: "[[이름]]"만 허용)`);
+          else if (target === path.basename(f, '.md')) problems.push(`관계가 자기 자신: ${rel} (${key})`);
+          else if (!to) problems.push(`깨진 관계: ${rel} → ${key} [[${target}]]`);
+          else if (readDoc(kpath(to)).data.type !== 'claim') problems.push(`관계 대상이 claim 아님: ${rel} → ${key} [[${target}]]`);
+        }
+      }
     }
     if (data.type === 'topic') {
       const lines = body.split('\n').filter((l) => /^\s*[-*] /.test(l));

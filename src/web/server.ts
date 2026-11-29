@@ -12,6 +12,8 @@ import { ensureDir, log } from '../util.ts';
 import { BlockedUrlError } from '../url-guard.ts';
 import { opsMetrics } from '../ops.ts';
 import * as C from '../conversation-knowledge.ts';
+import * as R from '../relations.ts';
+import { buildIndex } from '../indexer.ts';
 import { TOOL_NAMES } from '../mcp.ts';
 import { lastExposure } from '../exposure.ts';
 import { CSS, GRAPH_JS } from './assets.ts';
@@ -141,7 +143,7 @@ app.use('*', async (c, next) => {
 });
 
 /**
- * 사람만 해야 하는 쓰기(대화 지식 승인·MCP 토큰 교체)는 브라우저 화면에서 온 요청만 받는다.
+ * 사람만 해야 하는 쓰기(대화 지식 승인·관계 승인·MCP 토큰 교체)는 브라우저 화면에서 온 요청만 받는다.
  * 위 검사는 Sec-Fetch-Site가 없는 요청(curl 등)을 통과시키므로, 여기서는 그 헤더를 반드시 요구한다.
  * tailnet 안에서 셸을 쓰는 AI 에이전트가 프롬프트 인젝션으로 그냥 curl을 보내는 경로를 막는다.
  * 헤더를 일부러 꾸며 보내는 것까지는 막지 못한다(tailnet 기기 자체가 신뢰 경계다).
@@ -151,6 +153,7 @@ const browserOnly = async (c: any, next: () => Promise<void>) => {
   return next();
 };
 app.use('/ops/candidates/*', browserOnly);
+app.use('/ops/relations/*', browserOnly);
 app.use('/ops/mcp-token/*', browserOnly);
 
 app.get('/assets/*', (c) => {
@@ -383,6 +386,71 @@ app.post('/ops/candidates/:id', async (c) => {
   return c.html(layout('대화 지식 후보', `<div class="empty"><h2>${esc(msg)}</h2><p class="muted">${esc(sub)}</p><p><a href="/ops/candidates">← 후보 목록</a></p></div>`));
 });
 
+/**
+ * 관계 후보 승인(사람 전용, D23). 증류가 제안한 claim 사이의 관계(upstream·symmetry_pair·contradicts)를 검토한다.
+ * 승인하면 출발 claim에만 쓴다(리스트 속성 + 본문 `## 관계` 한 줄). 쓰는 것은 파이프라인 잠금 안에서 한다.
+ * 라벨·구절은 AI·웹 글에서 온 것이라 글자 그대로 보여 준다.
+ */
+const REL_STATUS: Record<string, string> = { pending: '검토 대기', approved: '승인됨', rejected: '거절됨' };
+const relPage = (inner: string, status = 200) => [layout('관계 후보', inner, { active: '/ops' }), status] as const;
+app.get('/ops/relations', (c) => {
+  const status = ['pending', 'approved', 'rejected'].includes(c.req.query('status') || '') ? c.req.query('status')! : 'pending';
+  const all = R.listRelationCandidates();
+  const tabs = Object.entries(REL_STATUS)
+    .map(([k, l]) => `<a href="/ops/relations?status=${k}" class="${k === status ? 'on' : ''}">${l} ${all.filter((x) => x.status === k).length}</a>`)
+    .join(' · ');
+  const note = (name: string) => `<a href="/n/${enc(name)}">${esc(name)}</a>`;
+  const rows = all
+    .filter((x) => x.status === status)
+    .slice(0, 100)
+    .map((x) => {
+      const found = x.quote_check === 'found';
+      const action = `/ops/relations/${enc(x.id)}`;
+      const approve = found
+        ? `<form method="post" action="${action}" onsubmit="return confirm('승인하면 출발 노트에 관계를 씁니다. 승인할까요?')"><input type="hidden" name="decision" value="approve"><button>승인</button></form>`
+        : `<form method="post" action="${action}" class="rel-fix"><input type="hidden" name="decision" value="approve"><input type="text" name="quote" required minlength="8" maxlength="400" placeholder="원문에서 근거 구절을 그대로 복사해 넣으면 대조 후 승인됩니다"><button>구절 넣고 승인</button></form>`;
+      const actions = x.status === 'pending'
+        ? `<div class="cand-actions">${approve}<form method="post" action="${action}"><input type="hidden" name="decision" value="reject"><button class="ghost">거절</button></form></div>`
+        : `<div class="rm">${esc(REL_STATUS[x.status])} ${date(x.reviewed_at)}${x.status === 'approved' ? (x.applied_at ? ` · 노트에 반영 ${date(x.applied_at)}` : x.apply_error ? ` · <span class="warn">반영 실패: ${esc(x.apply_error)}</span>` : ' · 반영 대기(다음 파이프라인 단계)') : ''}</div>`;
+      return `<li class="row cand"><div class="rt"><span class="badge">${esc(R.RELATION_LABEL[x.type] || x.type)}</span> <code>${esc(x.type)}</code> <span class="ttl">${esc(x.label || '(라벨 없음)')}</span></div>
+<div class="rm">출발 ${note(x.from)}</div>
+<div class="rm">도착 ${note(x.to)}</div>
+<div class="cand-body">“${esc(x.quote)}”</div>
+<div class="rm">출처 ${note(x.source_id)} · <a href="/n/${enc(`${x.source_id}.raw`)}">원문</a> · ${found ? '원문 대조 일치' : '<b class="warn">확인 필요: 구절이 원문에 없음</b>'} · 제안 ${esc(x.proposed_by)} ${date(x.created_at)}</div>
+${actions}</li>`;
+    })
+    .join('');
+  const body = `<h1 class="h">관계 후보</h1>
+<p class="muted">증류가 제안한 주장 사이의 관계입니다. 승인하면 <b>출발 노트에만</b> 씁니다(속성 리스트와 본문 "관계" 한 줄). 반대 방향은 쓰지 않습니다. 근거 구절이 원문에 없는 후보는 구절을 직접 넣어야 승인됩니다.</p>
+<p class="cand-tabs">${tabs}</p>
+${rows ? `<ul class="list">${rows}</ul>` : `<p class="muted">${esc(REL_STATUS[status])} 후보가 없습니다.</p>`}
+<p class="foot"><a href="/ops">← 운영</a></p>`;
+  return c.html(layout('관계 후보', body, { active: '/ops' }));
+});
+
+app.post('/ops/relations/:id', async (c) => {
+  const f = await c.req.parseBody();
+  const decision = String(f.decision || '');
+  const back = '<p><a href="/ops/relations">← 후보 목록</a></p>';
+  if (decision !== 'approve' && decision !== 'reject') return c.text('bad decision', 400);
+  let r: { status: string };
+  try {
+    r = R.reviewRelation(c.req.param('id'), decision, { quote: typeof f.quote === 'string' ? f.quote : undefined });
+  } catch (e: any) {
+    return c.html(...relPage(`<div class="empty"><h2>처리하지 못했습니다</h2><p class="muted">${esc(e.message)}</p>${back}</div>`, 400));
+  }
+  log(`관계 후보 ${r.status === 'approved' ? '승인' : r.status === 'rejected' ? '거절' : r.status}: ${c.req.param('id')} (웹 UI)`);
+  let sub = '';
+  if (decision === 'approve' && r.status === 'approved') {
+    // 지금 다른 단계가 돌고 있으면 건너뛴다. 그 경우 다음 단계가 시작할 때 반영된다
+    const applied = await R.applyApprovedNow(() => buildIndex().catch((e) => log('색인 실패', e.message)));
+    const after = R.getRelationCandidate(c.req.param('id'));
+    sub = after?.applied_at ? '출발 노트에 반영하고 커밋했습니다.' : after?.apply_error ? `반영하지 못했습니다: ${after.apply_error}` : applied === undefined ? '지금 파이프라인이 다른 단계를 돌리는 중이라, 다음 단계가 시작할 때 노트에 반영됩니다.' : '다음 파이프라인 단계에서 노트에 반영됩니다.';
+  }
+  const msg = r.status === 'approved' ? '승인했습니다' : r.status === 'rejected' ? '거절했습니다' : `이미 처리된 후보입니다(${REL_STATUS[r.status] || r.status})`;
+  return c.html(...relPage(`<div class="empty"><h2>${esc(msg)}</h2><p class="muted">${esc(sub)}</p>${back}</div>`));
+});
+
 app.get('/ops', (c) => {
   const items = Q.all().reverse();
   const groups = ['failed', 'waiting', 'queued', 'captured', 'triaged', 'reduced'];
@@ -406,6 +474,7 @@ app.get('/ops', (c) => {
   const mcpAuth = config.mcpToken ? 'Bearer 토큰 설정됨' : '토큰 없음';
   const mcpTools = TOOL_NAMES;
   const pendingCandidates = C.listCandidates('pending').length;
+  const pendingRelations = R.listRelationCandidates('pending').length;
   const exposure = lastExposure
     ? lastExposure.checks.map((x) => `<span class="${x.level === 'ok' ? '' : 'warn'}">${esc(x.detail)}</span>`).join('<br>') + ` <small class="muted">(${esc(lastExposure.at.slice(11, 16))} UTC 확인)</small>`
     : '<span class="muted">서비스 시작 1분 뒤부터 30분마다 확인</span>';
@@ -424,7 +493,7 @@ app.get('/ops', (c) => {
 </section>
 <div class="cols"><section><h2>플랫폼별</h2><div class="tablewrap"><table class="ops-table"><thead><tr><th>플랫폼</th><th>입력</th><th>수집</th><th>실패</th><th>보류</th></tr></thead><tbody>${platformRows || '<tr><td colspan="5">데이터 없음</td></tr>'}</tbody></table></div></section>
 <section><h2>자동 진단</h2><ul class="diagnosis">${suggestions}</ul><p class="muted">증류 provider · ${providerRows}</p></section></div>
-<section class="mcp-panel"><h2>MCP 연결</h2><div class="mcp-grid"><div><b>상태</b><span>서비스 실행 중 · ${esc(mcpAuth)}</span></div><div><b>외부 주소</b><code>${esc(mcpPublic)}</code></div><div><b>로컬 주소</b><code>http://127.0.0.1:${config.mcpPort}/mcp</code></div><div><b>도구</b><span>${mcpTools.map(esc).join(' · ')}</span></div><div><b>인터넷 공개</b><span>${exposure}</span></div><div><b>대화 지식 후보</b><span><a href="/ops/candidates">검토 대기 ${pendingCandidates}건 →</a> (승인은 여기서만)</span></div></div><div class="tokenbox"><div><b>MCP_TOKEN</b><span>${config.mcpToken ? `설정됨 · ${esc(tokenAge)}` : '설정 안 됨'}</span></div><button type="button" class="ghost" id="rotate-mcp-token">새 토큰 생성·복사</button></div><div id="new-token-box" class="new-token" hidden><b>새 토큰</b><code id="new-token-value" style="user-select:all;cursor:pointer" title="눌러서 복사"></code><span id="new-token-note"></span></div><h3>Claude Code 등록</h3><pre class="cmd"><code>${esc(claudeCmd)}</code></pre><h3>Grok 등록</h3><p class="muted">Grok "MCP 서버 추가" → 서버 URL은 아래 주소, 헤더 키 <code>Authorization</code>, 값 <code>Bearer &lt;MCP_TOKEN&gt;</code>(Tailscale Funnel 주소여야 합니다). 주소 끝에 토큰을 붙이는 방식은 ${config.mcpPathToken ? '<b>켜져 있습니다</b>(MCP_PATH_TOKEN=1). 쓰지 않으면 끄세요' : '꺼져 있습니다(헤더를 못 보내는 커넥터만 .env에 MCP_PATH_TOKEN=1)'}.</p><pre class="cmd"><code>${esc(mcpPublic)}</code></pre><p class="muted">토큰은 3~6개월마다, 또는 유출이 의심되면 바로 새로 만드세요. 새로 만들면 기존 커넥터는 즉시 끊기므로 Grok·Claude Code에 새 값을 넣습니다.</p><p class="muted">저장된 기존 토큰은 다시 표시하지 않습니다. 새 토큰은 이 브라우저에서 직접 생성한 뒤 서버에 저장하며, 생성 순간 자동으로 클립보드에 복사됩니다.</p></section><script>
+<section class="mcp-panel"><h2>MCP 연결</h2><div class="mcp-grid"><div><b>상태</b><span>서비스 실행 중 · ${esc(mcpAuth)}</span></div><div><b>외부 주소</b><code>${esc(mcpPublic)}</code></div><div><b>로컬 주소</b><code>http://127.0.0.1:${config.mcpPort}/mcp</code></div><div><b>도구</b><span>${mcpTools.map(esc).join(' · ')}</span></div><div><b>인터넷 공개</b><span>${exposure}</span></div><div><b>대화 지식 후보</b><span><a href="/ops/candidates">검토 대기 ${pendingCandidates}건 →</a> (승인은 여기서만)</span></div><div><b>관계 후보</b><span><a href="/ops/relations">검토 대기 ${pendingRelations}건 →</a> (MCP에는 없음)</span></div></div><div class="tokenbox"><div><b>MCP_TOKEN</b><span>${config.mcpToken ? `설정됨 · ${esc(tokenAge)}` : '설정 안 됨'}</span></div><button type="button" class="ghost" id="rotate-mcp-token">새 토큰 생성·복사</button></div><div id="new-token-box" class="new-token" hidden><b>새 토큰</b><code id="new-token-value" style="user-select:all;cursor:pointer" title="눌러서 복사"></code><span id="new-token-note"></span></div><h3>Claude Code 등록</h3><pre class="cmd"><code>${esc(claudeCmd)}</code></pre><h3>Grok 등록</h3><p class="muted">Grok "MCP 서버 추가" → 서버 URL은 아래 주소, 헤더 키 <code>Authorization</code>, 값 <code>Bearer &lt;MCP_TOKEN&gt;</code>(Tailscale Funnel 주소여야 합니다). 주소 끝에 토큰을 붙이는 방식은 ${config.mcpPathToken ? '<b>켜져 있습니다</b>(MCP_PATH_TOKEN=1). 쓰지 않으면 끄세요' : '꺼져 있습니다(헤더를 못 보내는 커넥터만 .env에 MCP_PATH_TOKEN=1)'}.</p><pre class="cmd"><code>${esc(mcpPublic)}</code></pre><p class="muted">토큰은 3~6개월마다, 또는 유출이 의심되면 바로 새로 만드세요. 새로 만들면 기존 커넥터는 즉시 끊기므로 Grok·Claude Code에 새 값을 넣습니다.</p><p class="muted">저장된 기존 토큰은 다시 표시하지 않습니다. 새 토큰은 이 브라우저에서 직접 생성한 뒤 서버에 저장하며, 생성 순간 자동으로 클립보드에 복사됩니다.</p></section><script>
 (()=>{const btn=document.getElementById('rotate-mcp-token'),box=document.getElementById('new-token-box'),val=document.getElementById('new-token-value');
 const make=()=>{const a=new Uint8Array(24);crypto.getRandomValues(a);return Array.from(a,b=>b.toString(16).padStart(2,'0')).join('')};
 const note=document.getElementById('new-token-note');const copy=async t=>{try{await navigator.clipboard.writeText(t);return true}catch(e){return false}};if(btn)btn.onclick=async()=>{if(!confirm('새 토큰을 만들면 기존 MCP_TOKEN은 즉시 사용할 수 없게 됩니다. 계속할까요?'))return;const token=make();btn.disabled=true;btn.textContent='적용 중…';let r;try{r=await fetch('/ops/mcp-token/set',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token}),cache:'no-store'})}catch(e){btn.textContent='적용 실패(연결 오류)';btn.disabled=false;return}if(!r.ok){btn.textContent='적용 실패('+r.status+')';btn.disabled=false;return}/* 서버 저장이 끝났으면 복사 성공 여부와 무관하게 먼저 보여 준다. Safari는 await 뒤의 자동 복사를 막는다 */val.textContent=token;box.hidden=false;btn.textContent='새 토큰 다시 생성·복사';btn.disabled=false;note.textContent=(await copy(token))?'클립보드에 복사됨 · 기존 토큰은 즉시 무효화됨':'자동 복사가 막혔습니다. 토큰을 눌러 복사하세요 · 기존 토큰은 즉시 무효화됨'};if(val)val.onclick=async()=>{if(await copy(val.textContent))note.textContent='클립보드에 복사됨 · 기존 토큰은 즉시 무효화됨';else{const g=document.createRange();g.selectNodeContents(val);const sel=getSelection();sel.removeAllRanges();sel.addRange(g);note.textContent='선택됨 · ⌘C(아이폰은 길게 눌러 복사)'}};

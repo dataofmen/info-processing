@@ -24,6 +24,8 @@ export type Item = {
   attempts: number;
   error?: string;
   waiting_stage?: Status;
+  /** 관계 제안(D23): 깊게 증류한 뒤 pending, 주제에 엮인 다음 실행에서 제안하고 done. 이 필드가 없는 예전 항목은 제안하지 않는다 */
+  relations?: 'pending' | 'done' | 'failed';
   created_at: string;
   updated_at: string;
 };

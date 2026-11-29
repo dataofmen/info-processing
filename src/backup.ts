@@ -1,7 +1,7 @@
 /**
  * 옮기기: git에 없는 운영 상태와 knowledge 저장소를 파일 하나로 묶고 다른 기기에서 푼다.
  *
- * 묶는 것: 대기열, 대화 지식 후보, 업로드 파일, 일정 기록, knowledge(git bundle), assets(--with-assets)
+ * 묶는 것: 대기열, 대화 지식 후보, 관계 후보, 업로드 파일, 일정 기록, knowledge(git bundle), assets(--with-assets)
  * 묶지 않는 것: .env(비밀값), 브라우저 로그인 프로필(새 기기에서 npm run login), index.db(재색인으로 복원), 잠금
  */
 import fs from 'node:fs';
@@ -10,6 +10,7 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { config } from './config.ts';
 import { candidateDir } from './conversation-knowledge.ts';
+import { relationDir } from './relations.ts';
 import { ensureDir, readJson, repoInfo, writeJson, type RepoInfo } from './util.ts';
 
 const FORMAT = 1;
@@ -26,6 +27,7 @@ function stateEntries(): Record<string, string> {
   return {
     queue: config.queueDir,
     'conversation-candidates': candidateDir(),
+    'relation-candidates': relationDir(),
     uploads: config.uploadsDir,
     'schedule.json': path.join(config.stateDir, 'schedule.json'),
   };

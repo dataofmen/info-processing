@@ -197,7 +197,8 @@ export async function runProcess() {
         throw new Error(`verify 실패(되돌림): ${problems.slice(0, 3).join(' / ')}`);
       }
       gitCommit(config.knowledgeDir, `reduce(${r.provider}): ${item.id} [${item.tier}] +${r.value.claims.length} notes`);
-      Object.assign(item, { status: 'reduced', waiting_stage: undefined, error: undefined });
+      // 새로 증류한 claim만 관계 제안 대상이다(주제에 엮인 뒤 relate 단계가 본다). 기존 claim은 소급하지 않는다
+      Object.assign(item, { status: 'reduced', waiting_stage: undefined, error: undefined, relations: r.value.claims.length ? 'pending' : undefined });
       Q.save(item);
       done++;
       log(`reduce ${item.id} → ${r.value.claims.length}개 노트 (${r.provider})`);
