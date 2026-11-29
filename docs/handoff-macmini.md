@@ -54,7 +54,7 @@
 - `doctor`: 문제 0건
 
 ### 3-2. 사람이 할 일
-- [ ] **Grok 지식 봇**: 회사 도구(Slack·Linear·캘린더) 없이 **이 파이프라인 MCP 커넥터 하나만** 붙인 전용 봇(프로젝트)을 만든다. 하는 일은 URL·메모 수집, 지식 검색, 대화 지식 후보 검토. 후보 승인(`review_knowledge_candidate`)은 사람이 확인한 뒤에만 한다. 등록 방법은 README "Grok 연결"(Grok의 "MCP 서버 추가" 화면에 헤더 칸이 있다: 키 `Authorization`, 값 `Bearer <토큰>`)
+- [ ] **Grok 지식 봇**: 회사 도구(Slack·Linear·캘린더) 없이 **이 파이프라인 MCP 커넥터 하나만** 붙인 전용 봇(프로젝트)을 만든다. 하는 일은 URL·메모 수집, 지식 검색, 대화 지식 후보 검토. 후보 승인은 웹 UI `/ops/candidates`에서 사람만 한다(MCP 승인 도구는 D22로 없앴다). 등록 방법은 README "Grok 연결"(Grok의 "MCP 서버 추가" 화면에 헤더 칸이 있다: 키 `Authorization`, 값 `Bearer <토큰>`)
 - [ ] **Claude Code 로그인**: 맥미니에서 `claude` 실행 → `/login`. 끝나면 `.env`의 `LLM_REFLECT_ORDER`를 `claude`로 되돌려도 된다
 - [ ] (선택) agy 설치·로그인. 없으면 분류는 Ollama, 증류는 codex가 맡는다
 - [ ] (선택) Imgur: README "Imgur 연결"
@@ -83,6 +83,13 @@ npm run cli -- doctor
 - 영향: 08:00 일일 알림과 12:00 증류가 17:43에 몰려서 실행됨. 그 사이 Grok 커넥터·Claude Code의 MCP 요청은 응답을 받지 못함. 데이터 손실 없음(백업 파일은 05:00에 정상 생성, `verify` 0건, 대기열 `done 1`).
 - 지금 상태: 허용이 기록돼 이 맥미니의 현재 `node`로는 다시 뜨지 않는다. node를 다른 경로로 다시 설치하거나 새 기기로 옮기면 처음 한 번 다시 뜬다.
 - 수정(브랜치 `t3/backup-no-freeze`): 자동 백업을 따로 띄운 프로세스에서 돌리고 10분 제한을 둔다. 막히면 중단하고 ntfy로 알리며 서비스는 계속 돈다. 쓰다 만 백업 파일은 온전한 백업으로 세지 않는다. 맥미니 반영은 병합 뒤 3-3.
+
+### 3-5b. 장애 기록: MCP Funnel이 꺼져 Grok이 연결 못 함 (2026-11-29 밤 ~ 11-30 00:3x)
+- 증상: 11-30 00:00 Grok이 `initialize`부터 `Unavailable`("error sending request"). 서버·launchd·웹 UI는 정상이었다.
+- 원인: `tailscale funnel status`에서 `:8443 → 127.0.0.1:4322`가 `(tailnet only)`로 바뀌어 있었다. 11-29 17:49(Grok 요청 마지막 성공)와 00:00 사이에 꺼졌다. 같은 기기의 tailscale 설정에 다른 프로젝트의 `:443 → 127.0.0.1:8000`이 함께 있어, 다른 작업이 `tailscale serve`를 바꾸다 풀린 것으로 본다(시스템 로그에 기록 없음, 확정 못 함).
+- 놓친 이유: 노트북에서 보낸 확인 요청은 tailnet 안이라 Funnel을 거치지 않아 401(정상)이 나왔다. 공개 경로는 공개 DNS 주소로 직접 보내야 확인된다(`curl --resolve <host>:8443:<공개 IP>`; 공개 IP는 `dig +short @1.1.1.1 <host>`).
+- 조치: `tailscale funnel --bg --https=8443 4322`(8443만 다시 공개, `--bg`라 재부팅 뒤에도 유지). 공개 경로로 `initialize`·`tools/call status` 200 확인.
+- 재발 방지(D22): `serve`가 30분마다 Funnel 상태를 보고 바뀌면 ntfy로 알린다. `doctor`·08:00 알림·`/ops`에도 나온다.
 
 ### 3-6. 2026-11-29 맥미니에서 확인한 것
 - 운영본(`~/Projects/info-processing`)은 `main`의 PR #7까지. `doctor` 문제 0건(서비스 PATH 기준. Homebrew가 PATH에 없는 셸에서는 `pdftotext` 주의가 뜬다)

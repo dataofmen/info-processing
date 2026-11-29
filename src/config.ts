@@ -26,6 +26,10 @@ export const config = {
   webPort: Number(env.WEB_PORT || 4321),
   mcpPort: Number(env.MCP_PORT || 4322),
   mcpToken: env.MCP_TOKEN || '',
+  /** 웹 UI에서 토큰을 만든 시각(ISO). 오래되면 doctor가 교체를 권한다 */
+  mcpTokenSetAt: env.MCP_TOKEN_SET_AT || '',
+  /** 1이면 주소 끝 토큰(/mcp/<token>)도 받는다. 기본은 끔: 주소에 든 토큰은 기록·화면에 남기 쉽다. 헤더를 못 보내는 커넥터만 켠다 */
+  mcpPathToken: env.MCP_PATH_TOKEN === '1',
   mcpPublicUrl: env.MCP_PUBLIC_URL || '',
   /** 알림(ntfy). 토픽이 비면 알림은 로그에만 남는다 */
   ntfy: {

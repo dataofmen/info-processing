@@ -65,7 +65,7 @@ claude mcp add --transport http knowledge https://<맥미니>.<tailnet>.ts.net:9
 # 맥미니 로컬(stdio)
 claude mcp add knowledge -- node /path/to/info-processing/src/cli.ts mcp
 ```
-도구: `search`, `get_note`, `get_source`, `list_topics`, `get_backlinks`, `list_recent`, `capture_url`, `promote`, `status`
+도구: `search`, `get_note`, `get_source`, `list_topics`, `get_backlinks`, `list_recent`, `capture_url`, `promote`, `status`, `propose_conversation_knowledge`, `list_knowledge_candidates`, `get_knowledge_candidate`. 대화 지식 **승인 도구는 없다**(승인은 웹 UI에서 사람만, 아래 "대화 지식")
 
 ## Grok 연결 (Tailscale Funnel)
 Grok 커넥터는 xAI 서버가 MCP에 직접 접속하므로 **공개 인터넷 주소**가 필요하다(사설 주소는 거부). Tailscale Funnel로 MCP 포트만 공개하고, 웹 UI는 계속 tailnet 전용으로 둔다.
@@ -78,11 +78,13 @@ tailscale funnel status                      # 4322만 공개됐는지 확인
 ```
 1. 웹 UI 운영 화면(`/ops`)에서 **새 토큰 생성·복사**. **MCP_TOKEN이 없으면 MCP(HTTP)는 모든 요청을 거부한다.**
 2. grok.com/connectors → New Connector → Custom → 서버 주소 입력.
-   - 고정 헤더(API 키)를 넣을 수 있으면: `https://<맥미니>.<tailnet>.ts.net:8443/mcp` + `Authorization: Bearer <MCP_TOKEN>`
-   - 넣을 수 없으면: `https://<맥미니>.<tailnet>.ts.net:8443/mcp/<MCP_TOKEN>` (주소 자체가 비밀번호다. 남에게 보이지 않게 한다)
+   - `https://<맥미니>.<tailnet>.ts.net:8443/mcp` + 헤더 `Authorization: Bearer <MCP_TOKEN>` (Grok "MCP 서버 추가" 화면에 헤더 칸이 있다)
+   - 주소 끝에 토큰을 붙이는 방식(`/mcp/<MCP_TOKEN>`)은 **기본으로 꺼져 있다**(404). 주소에 든 토큰은 기록·화면에 남기 쉬워서다. 헤더를 보낼 수 없는 커넥터에만 `.env`에 `MCP_PATH_TOKEN=1`
 3. Grok 대화에서 커넥터를 켜고 `status` 도구로 연결을 확인한 뒤 URL을 하나 저장해 본다.
 
-토큰을 바꾸면(`/ops`) 기존 커넥터는 바로 끊기므로 Grok에서 주소나 키를 다시 넣는다. xAI 문서는 ngrok·Cloudflare 터널만 예로 들고, Funnel의 8443 포트와 주소 끝 토큰 방식은 문서에 없다. 처음 등록할 때 실제로 되는지 확인한다.
+토큰을 바꾸면(`/ops`) 기존 커넥터는 바로 끊기므로 Grok에서 주소나 키를 다시 넣는다. 토큰은 3~6개월마다, 또는 유출이 의심되면 바로 바꾼다(`/ops`에서 만든 시각이 `.env`의 `MCP_TOKEN_SET_AT`에 남고, 180일이 지나면 `doctor`가 알린다).
+
+**공개 상태 감시.** `serve`는 30분마다 `tailscale funnel status`를 읽어 MCP가 공개돼 있는지, 웹 UI나 다른 서비스가 공개되지 않았는지 보고 상태가 바뀔 때 ntfy로 알린다(08:00 일일 알림과 `doctor`, `/ops`에도 나온다). 고치지는 않는다. 같은 기기에서 다른 작업이 `tailscale serve`를 바꾸다 MCP의 Funnel이 꺼진 적이 있다(2026-11-29). 노트북 등 tailnet 안의 기기에서 보내는 요청은 Funnel을 거치지 않으므로, 그쪽에서 응답이 와도 공개 경로가 살아 있다는 뜻은 아니다. xAI 문서는 ngrok·Cloudflare 터널만 예로 들고, Funnel의 8443 포트와 주소 끝 토큰 방식은 문서에 없다. 처음 등록할 때 실제로 되는지 확인한다.
 
 ## ChatGPT 연결 (OpenAI Secure MCP Tunnel)
 ChatGPT 서버는 tailnet 주소에 접근할 수 없고, 고정 토큰(Bearer) 인증도 보내지 못한다(OAuth 또는 인증 없음만 지원). 그래서 OpenAI의 `tunnel-client`가 맥미니에서 MCP를 **로컬 연결(stdio)**로 직접 띄우고, OpenAI 쪽으로 나가는 연결로만 중계한다. 인터넷에 포트를 열지 않는다.
@@ -190,15 +192,15 @@ npm run login
 
 `/ops`에서 최근 3일 수집 성공률, 부분 저장률, 플랫폼별 실패·보류, 생성 원자 노트 수, 증류 provider, 검증 문제와 자동 개선 제안을 확인합니다. 08:00 일일 상태 알림에도 핵심 품질 지표와 우선 진단 1건이 포함됩니다.
 
-운영 화면 `/ops`에서 MCP 상태와 연결 방법, 외부/로컬 주소, Claude Code·Grok 등록 방법을 확인할 수 있습니다. 토큰 값은 화면에 노출하지 않습니다.
+운영 화면 `/ops`에서 MCP 상태와 연결 방법, 외부/로컬 주소, 인터넷 공개 상태, Claude Code·Grok 등록 방법을 확인할 수 있습니다. 토큰 값은 화면에 노출하지 않습니다. 대화 지식 후보 승인은 `/ops/candidates`에서 합니다.
 
 ## 라이선스
 MIT. [LICENSE](LICENSE) 참고.
 
-## ChatGPT 대화 지식 양방향 적재 (review 정책)
-- \`propose_conversation_knowledge\`: 대화의 결정·인사이트·실험·노하우를 구조화해 로컬 후보 대기열에 저장. 호출자가 명시적으로 전달한 내용만 처리한다.
-- \`list_knowledge_candidates\`, \`get_knowledge_candidate\`: 사용자 검토용 조회.
-- \`review_knowledge_candidate\`: 승인 또는 거절. 승인 시 \`notes/conversations/\`에 추적 가능한 Markdown 생성.
+## 대화 지식 (review 정책)
+- \`propose_conversation_knowledge\`(MCP): 대화의 결정·인사이트·실험·노하우를 구조화해 로컬 후보 대기열에 저장. 호출자가 명시적으로 전달한 내용만 처리한다.
+- \`list_knowledge_candidates\`, \`get_knowledge_candidate\`(MCP): 검토용 조회.
+- **승인·거절은 웹 UI 운영 화면 `/ops/candidates`에서 사람만 한다**(tailnet 전용). MCP에는 승인 도구가 없다. MCP를 부르는 쪽은 AI라, 읽은 웹페이지의 프롬프트 인젝션으로 스스로 제안하고 스스로 승인할 수 있기 때문이다. 승인 시 \`notes/conversations/\`에 추적 가능한 Markdown 생성. 검토 대기 건수는 08:00 일일 알림에 나온다. 승인·토큰 교체 요청은 브라우저 화면에서 온 것(`Sec-Fetch-Site: same-origin`)만 받는다. tailnet 기기에서 AI 에이전트가 그냥 `curl`로 승인하는 경로를 막기 위해서다.
 - 저장 후보는 제목·본문 기반 정확 중복 검사와 유사 제목 후보 탐색을 수행한다. 의미상 모순 판정은 자동 확정하지 않으며 인간 검토 대상이다.
 - 승인 후 검색 반영은 \`npm run cli -- index\` 실행이 필요하다. 자동으로 대화 전체를 읽거나 종료를 감지하는 기능은 제공하지 않는다.
 - 공개 자료가 아닌 사용자 대화 내용에는 민감 정보가 포함될 수 있으므로, 반드시 비식별화 후 사용자가 저장 여부를 결정한다.
