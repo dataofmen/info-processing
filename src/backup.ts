@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { config } from './config.ts';
 import { candidateDir } from './conversation-knowledge.ts';
 import { ensureDir, readJson, repoInfo, writeJson, type RepoInfo } from './util.ts';
@@ -67,8 +67,11 @@ export function backup(opts: { out?: string; withAssets?: boolean } = {}) {
     const manifest: Manifest = { format: FORMAT, created_at: new Date().toISOString(), state, repos };
     writeJson(path.join(tmp, 'manifest.json'), manifest);
     ensureDir(path.dirname(out));
-    run('tar', ['-czf', out, '-C', tmp, '.']);
-    fs.chmodSync(out, 0o600); // 메모·대화 후보가 들어 있다
+    // 다 쓴 뒤에 이름을 바꾼다. 중간에 끊긴 파일이 온전한 백업으로 보이지 않게
+    const partial = out + PARTIAL;
+    run('tar', ['-czf', partial, '-C', tmp, '.']);
+    fs.chmodSync(partial, 0o600); // 메모·대화 후보가 들어 있다
+    fs.renameSync(partial, out);
     return { out, manifest, warnings };
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -76,12 +79,16 @@ export function backup(opts: { out?: string; withAssets?: boolean } = {}) {
 }
 
 const AUTO = /^info-state-\d{8}-\d{6}\.tar\.gz$/;
+const PARTIAL = '.partial';
 
 /** 자동 백업 파일(info-state-YYYYMMDD-HHMMSS.tar.gz)을 최근 것부터 keep개만 남긴다. 다른 파일은 건드리지 않는다 */
 export function pruneBackups(dir: string, keep: number): string[] {
   if (!fs.existsSync(dir)) return [];
-  const old = fs.readdirSync(dir).filter((f) => AUTO.test(f)).sort().reverse().slice(keep);
-  for (const f of old) fs.rmSync(path.join(dir, f), { force: true });
+  const files = fs.readdirSync(dir);
+  const old = files.filter((f) => AUTO.test(f)).sort().reverse().slice(keep);
+  // 끊긴 자동 백업이 남긴 쓰다 만 파일도 치운다(백업은 잠금 안에서 하나씩만 돈다)
+  const stale = files.filter((f) => f.endsWith(PARTIAL) && AUTO.test(f.slice(0, -PARTIAL.length)));
+  for (const f of [...old, ...stale]) fs.rmSync(path.join(dir, f), { force: true });
   return old;
 }
 
@@ -96,6 +103,44 @@ export function latestBackup(dir = config.backupDir): { file: string; at: Date }
 export function dailyBackup() {
   const r = backup();
   return { ...r, removed: pruneBackups(config.backupDir, config.backupKeep) };
+}
+
+export type DailyBackupResult = { out: string; removed: string[]; warnings: string[] };
+
+/**
+ * 상주 프로세스(serve)용: dailyBackup을 따로 띄운 프로세스에서 돌리고 제한 시간을 둔다.
+ * 백업은 동기 호출이라, 백업 폴더가 막히면 부른 프로세스가 통째로 멈춘다.
+ * (2026-11-29: iCloud Drive 폴더에 처음 쓸 때 macOS 접근 허용 창이 떠서, 누를 때까지 웹·MCP·일정이 12시간 넘게 멈췄다)
+ */
+export function dailyBackupIsolated(opts: { timeoutMs?: number; worker?: string; env?: NodeJS.ProcessEnv } = {}): Promise<DailyBackupResult> {
+  const timeoutMs = opts.timeoutMs ?? 10 * 60_000;
+  const worker = opts.worker || path.join(import.meta.dirname, 'backup-worker.ts');
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [worker], { env: opts.env || process.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => (err += d));
+    // 멈춘 프로세스가 죽는 것을 기다리지 않고 바로 돌려준다
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      const min = Math.round(timeoutMs / 6000) / 10;
+      reject(new Error(`자동 백업이 ${min}분 안에 끝나지 않아 중단했습니다. 백업 폴더 접근이 막혔을 수 있습니다(${config.backupDir}). 이 기기 화면에 node의 폴더 접근 허용 창이 떠 있으면 허용하세요`));
+    }, timeoutMs);
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code !== 0) return reject(new Error(`자동 백업 실패: ${err.trim().split('\n').filter(Boolean).join(' · ').slice(0, 300) || `종료 코드 ${code}`}`));
+      try {
+        resolve(JSON.parse(out));
+      } catch {
+        reject(new Error('자동 백업 결과를 읽지 못했습니다'));
+      }
+    });
+  });
 }
 
 export function restore(file: string, opts: { force?: boolean } = {}) {

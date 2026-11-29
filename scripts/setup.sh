@@ -5,6 +5,17 @@
 set -e
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
+
+# 운영 기기에서만 실행한다(launchd 등록, knowledge 쓰기·push·알림). 개발용 기기에서는 npm ci 만 한다
+grep -Eq '^PIPELINE_ROLE="?production"?[[:space:]]*$' .env 2>/dev/null || {
+  cat >&2 <<'MSG'
+이 기기는 운영 기기로 표시되어 있지 않아 설치하지 않았습니다.
+  운영 기기라면:   [ -f .env ] || { cp .env.example .env; chmod 600 .env; }
+                   .env에 PIPELINE_ROLE=production 을 적고 다시 실행
+  개발용 기기라면: setup.sh를 실행하지 않습니다. npm ci 만 하면 됩니다 (README "개발용 기기")
+MSG
+  exit 1
+}
 BACKUP="$1"
 [ -z "$BACKUP" ] || [ -f "$BACKUP" ] || { echo "백업 파일 없음: $BACKUP" >&2; exit 1; }
 CLI=(node --env-file-if-exists=.env src/cli.ts)
@@ -22,14 +33,11 @@ sleep 3
 ollama pull bge-m3 || echo "  ⚠️ bge-m3 받기 실패 — 의미 검색 없이 전문 검색만 동작"
 ollama pull qwen3:14b || echo "  ⚠️ qwen3:14b 받기 실패 — 분류는 다음 프로바이더(agy)가 맡음"
 
-echo "== 3. 설정 파일"
-[ -f .env ] || { cp .env.example .env; chmod 600 .env; echo "  .env 생성 — ntfy 토픽·토큰 등을 채워 주세요 (이 파일은 git에도 백업에도 들어가지 않습니다)"; }
-
 # 복원·초기화 중에 서비스가 대기열을 건드리지 않게 먼저 멈춘다
 launchctl bootout gui/$(id -u) "$PLIST" 2>/dev/null || true
 
 if [ -n "$BACKUP" ]; then
-  echo "== 4a. 백업에서 복원: $BACKUP"
+  echo "== 3a. 백업에서 복원: $BACKUP"
   "${CLI[@]}" restore "$BACKUP" || {
     echo "  복원하지 않았습니다. 이 기기의 상태를 버리고 덮어쓰려면: npm run cli -- restore \"$BACKUP\" --force" >&2
     [ -f "$PLIST" ] && launchctl bootstrap gui/$(id -u) "$PLIST" 2>/dev/null && echo "  서비스는 다시 켰습니다." >&2
@@ -37,16 +45,16 @@ if [ -n "$BACKUP" ]; then
   }
 fi
 
-echo "== 4. knowledge 저장소 초기화 (이미 있으면 빠진 기본 파일만 만든다)"
+echo "== 3. knowledge 저장소 초기화 (이미 있으면 빠진 기본 파일만 만든다)"
 "${CLI[@]}" init
 "${CLI[@]}" index || echo "  ⚠️ 색인 실패 — serve 시작 때 다시 만든다"
 
-echo "== 5. 상주 실행(launchd)"
+echo "== 4. 상주 실행(launchd)"
 sed -e "s#__ROOT__#$ROOT#g" -e "s#__NODE__#$(command -v node)#g" -e "s#__PATH__#$PATH#g" scripts/com.hm.info-pipeline.plist > "$PLIST"
 launchctl bootstrap gui/$(id -u) "$PLIST"
 echo "  시작됨. 로그: $ROOT/data/serve.log"
 
-echo "== 6. 점검"
+echo "== 5. 점검"
 "${CLI[@]}" doctor || true
 
 cat <<'MSG'

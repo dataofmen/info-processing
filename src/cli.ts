@@ -52,8 +52,9 @@ const process_ = () => stage('process', async () => ((await runProcess()) ? buil
 const reflect = () => stage('reflect', async () => ((await runReflect()) ? buildIndex() : 0));
 const backupDaily = () =>
   stage('backup', async () => {
-    const { dailyBackup } = await import('./backup.ts');
-    const r = dailyBackup();
+    // 따로 띄운 프로세스에서 돌린다. 백업 폴더가 막혀도 웹·MCP·일정이 멈추지 않는다
+    const { dailyBackupIsolated } = await import('./backup.ts');
+    const r = await dailyBackupIsolated();
     log(`자동 백업: ${r.out}${r.removed.length ? ` · 오래된 백업 ${r.removed.length}개 정리` : ''}`);
     if (r.warnings.length) await notify(`🗄️ 자동 백업 경고\n${r.warnings.join('\n')}`);
   });
@@ -213,6 +214,11 @@ async function main() {
     case 'web':
       return (await import('./web/server.ts')).startWeb();
     case 'serve':
+      // 웹·MCP·일정이 함께 돌며 knowledge에 쓰고 push·알림까지 한다. 쓰는 기기는 하나여야 한다
+      if (config.role !== 'production') {
+        console.error('serve는 운영 기기에서만 실행합니다. 이 기기가 운영 기기라면 .env에 PIPELINE_ROLE=production 을 적으세요.\n개발용 기기에서 화면만 볼 때는 npm run cli -- web, MCP는 npm run mcp');
+        return void (process.exitCode = 1);
+      }
       return serve();
     default:
       console.log(`사용법: npm run cli -- <명령>

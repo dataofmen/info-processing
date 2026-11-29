@@ -111,10 +111,24 @@ async function tools(): Promise<Check[]> {
 }
 
 function service(): Check[] {
-  if (os.platform() !== 'darwin') return [];
+  const production = config.role === 'production';
+  // 같은 기기에 다른 폴더(예: 작업용 복제본)가 있을 수 있다. 이 폴더를 실행하는 서비스인지까지 본다
   const uid = process.getuid?.() ?? 0;
-  const ok = spawnSync('launchctl', ['print', `gui/${uid}/com.hm.info-pipeline`], { stdio: 'ignore' }).status === 0;
-  return [ok ? { level: 'ok', name: 'launchd 서비스', detail: '등록됨' } : { level: 'warn', name: 'launchd 서비스', detail: '등록 안 됨 — 상시 실행 안 함', fix: './scripts/setup.sh' }];
+  const printed = os.platform() === 'darwin' ? spawnSync('launchctl', ['print', `gui/${uid}/com.hm.info-pipeline`], { encoding: 'utf8' }) : null;
+  const dir = printed?.status === 0 ? (printed.stdout.match(/^\s*working directory = (.+)$/m)?.[1] ?? '') : null;
+  const registered = dir === config.root;
+  const out: Check[] = [
+    production
+      ? { level: 'ok', name: '운영 기기 표시', detail: 'production' }
+      : registered
+        ? { level: 'fail', name: '운영 기기 표시', detail: '없음 — 등록된 서비스가 시작을 거부한다', fix: '운영 기기라면 .env에 PIPELINE_ROLE=production 후 재시작. 아니라면 launchctl bootout gui/$(id -u)/com.hm.info-pipeline' }
+        : { level: 'ok', name: '운영 기기 표시', detail: '없음 — 개발용(serve·setup.sh·deploy.sh는 실행을 거부)' },
+  ];
+  if (!printed) return out;
+  if (registered) out.push({ level: 'ok', name: 'launchd 서비스', detail: '등록됨' });
+  else if (dir !== null) out.push({ level: production ? 'warn' : 'ok', name: 'launchd 서비스', detail: `다른 폴더를 실행 중 (${dir})`, fix: production ? '이 폴더가 운영본이라면 ./scripts/setup.sh' : undefined });
+  else if (production) out.push({ level: 'warn', name: 'launchd 서비스', detail: '등록 안 됨 — 상시 실행 안 함', fix: './scripts/setup.sh' });
+  return out;
 }
 
 export async function doctor(): Promise<Check[]> {

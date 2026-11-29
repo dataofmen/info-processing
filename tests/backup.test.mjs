@@ -101,3 +101,33 @@ test('daily backups keep only the newest N auto files and leave other files alon
   assert.equal(latestBackup(path.join(tmp, 'nope')), null);
   assert.deepEqual(pruneBackups(path.join(tmp, 'nope'), 2), []);
 });
+
+test('the scheduled backup runs in a child process, so a blocked backup folder cannot freeze the server', async () => {
+  const { dailyBackupIsolated } = await import('../src/backup.ts');
+  const dir = path.join(tmp, 'isolated-backups');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'info-state-20261101-050000.tar.gz.partial'), 'cut off');
+
+  const ok = await dailyBackupIsolated({ env: { ...A.env, BACKUP_DIR: dir } });
+  assert.equal(path.dirname(ok.out), dir);
+  assert.match(path.basename(ok.out), /^info-state-\d{8}-\d{6}\.tar\.gz$/);
+  assert.equal(fs.statSync(ok.out).mode & 0o777, 0o600);
+  assert.deepEqual(fs.readdirSync(dir), [path.basename(ok.out)], 'no half-written file is left behind');
+
+  // 백업 폴더가 막혀 끝나지 않는 경우(macOS 접근 허용 창): 부른 쪽은 계속 돌고, 제한 시간 뒤에 오류로 돌아온다
+  const hang = path.join(tmp, 'hang.mjs');
+  const pidFile = path.join(tmp, 'hang.pid');
+  fs.writeFileSync(hang, `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);`);
+  let ticks = 0;
+  const timer = setInterval(() => ticks++, 20);
+  await assert.rejects(dailyBackupIsolated({ worker: hang, timeoutMs: 600 }), /끝나지 않아 중단/);
+  clearInterval(timer);
+  assert.ok(ticks >= 10, `the caller's event loop kept running (${ticks} ticks)`);
+  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  await new Promise((r) => setTimeout(r, 200));
+  assert.throws(() => process.kill(pid, 0), /ESRCH/, 'the stuck child was killed');
+
+  const boom = path.join(tmp, 'boom.mjs');
+  fs.writeFileSync(boom, `console.error('디스크가 가득 찼습니다'); process.exit(1);`);
+  await assert.rejects(dailyBackupIsolated({ worker: boom }), /자동 백업 실패: 디스크가 가득 찼습니다/);
+});
