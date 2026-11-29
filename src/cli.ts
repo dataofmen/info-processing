@@ -66,8 +66,12 @@ async function health() {
   const problems = verifyAll();
   const ops = saveOpsSnapshot(3);
   const action = ops.suggestions[0] || '이상 징후 없음';
+  const { exposureLine } = await import('./exposure.ts');
+  const exposure = config.role === 'production' ? `\n${await exposureLine()}` : '';
+  const { listCandidates } = await import('./conversation-knowledge.ts');
+  const pending = listCandidates('pending').length;
   await notify(
-    `📋 일일 상태 ${today}\n수집 ${todays}건 · 대기 ${(c.queued || 0) + (c.captured || 0) + (c.triaged || 0)} · 증류 대기 ${c.reduced || 0} · 보류 ${c.waiting || 0} · 실패 ${c.failed || 0}\n최근 3일 수집 성공률 ${ops.capture_rate}% · 부분 저장 ${ops.partial_rate}% · 원자 노트 ${ops.claims}개\n검증 문제 ${problems.length}건\n진단: ${action}`,
+    `📋 일일 상태 ${today}\n수집 ${todays}건 · 대기 ${(c.queued || 0) + (c.captured || 0) + (c.triaged || 0)} · 증류 대기 ${c.reduced || 0} · 보류 ${c.waiting || 0} · 실패 ${c.failed || 0}\n최근 3일 수집 성공률 ${ops.capture_rate}% · 부분 저장 ${ops.partial_rate}% · 원자 노트 ${ops.claims}개\n검증 문제 ${problems.length}건${pending ? ` · 대화 지식 후보 ${pending}건 검토 대기(웹 UI 운영 화면)` : ''}${exposure}\n진단: ${action}`,
   );
 }
 
@@ -79,6 +83,9 @@ async function serve() {
   const { mcpHttp } = await import('./mcp.ts');
   startWeb();
   mcpHttp();
+  // Funnel이 꺼지면(다른 작업이 tailscale serve를 바꾸는 등) 서버는 멀쩡해도 Grok이 끊긴다. 30분마다 보고 바뀌면 알린다
+  const { watchExposure } = await import('./exposure.ts');
+  watchExposure(notify, log);
   // MCP·웹으로 새 항목이 들어오면 다음 tick(최대 60초)을 기다리지 않고 수집한다
   let kick: NodeJS.Timeout | null = null;
   Q.onEnqueue(() => {

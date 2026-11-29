@@ -22,6 +22,9 @@ const GUIDE = `개인 지식 저장소(knowledge). 공개 웹 글·PDF를 원문
 답할 때는 노트 이름과 원문 URL을 근거로 함께 밝힌다. 원자 노트는 AI가 증류한 것이므로 중요한 주장은 원문으로 확인한다.
 수집: 사용자가 URL을 주며 저장·수집·클리핑을 요청하면 capture_url을 호출한다. URL 말고 덧붙인 말은 memo로, "깊게"·"!"·"자세히"는 deep=true로 넘긴다. 공개 웹 글·PDF만 받는다.`;
 
+/** MCP로 내보내는 도구 전부. 운영 화면 표시와 테스트가 이 목록을 쓴다 */
+export const TOOL_NAMES = ['search', 'get_note', 'get_source', 'list_topics', 'get_backlinks', 'list_recent', 'capture_url', 'promote', 'propose_conversation_knowledge', 'list_knowledge_candidates', 'get_knowledge_candidate', 'status'] as const;
+
 export function buildServer() {
   const s = new McpServer({ name: 'info-knowledge', version: '0.1.0' }, { instructions: GUIDE });
 
@@ -89,7 +92,7 @@ export function buildServer() {
 
   // 사용자 검토 전에는 정본으로 게시하지 않음. 대화 내용은 호출자가 명시적으로 전달한 것만 접수한다.
   s.registerTool('propose_conversation_knowledge', {
-    annotations: WRITE, description: '대화에서 발견한 지식/결정/노하우를 검토 후보로 저장 (자동 승인 없음). 민감 정보는 제출하지 말 것.',
+    annotations: WRITE, description: '대화에서 발견한 지식/결정/노하우를 검토 후보로 저장. 승인은 사용자가 웹 UI 운영 화면(대화 지식 후보)에서 직접 한다. 민감 정보는 제출하지 말 것.',
     inputSchema: {
       kind: z.enum(['insight','decision','playbook','experiment','outcome','open_issue']),
       project: z.string().min(1), title: z.string().min(5), content: z.string().min(15),
@@ -107,10 +110,8 @@ export function buildServer() {
     inputSchema: { id: z.string() },
   }, async ({id}) => text(C.getCandidate(id)));
 
-  s.registerTool('review_knowledge_candidate', {
-    annotations: WRITE, description: '사용자가 검토한 후보만 명시적 승인/거절. 승인 시 Markdown 정본 생성; 색인 재생성은 별도 필요',
-    inputSchema: { id: z.string(), decision: z.enum(['approve','reject']) },
-  }, async ({id,decision}) => text(C.review(id,decision)));
+  // 승인·거절 도구는 두지 않는다. 승인은 사람이 tailnet 전용 웹 UI(/ops/candidates)에서만 한다.
+  // MCP를 부르는 쪽은 AI이고, 읽은 웹페이지의 프롬프트 인젝션으로 스스로 제안하고 스스로 승인할 수 있기 때문이다.
 
   s.registerTool('status', { annotations: READ, description: '파이프라인 상태(대기열·색인)', inputSchema: {} }, async () => text({ queue: Q.counts(), index: S.stats() }));
 
@@ -162,8 +163,8 @@ function noteRejected() {
 
 /**
  * MCP over HTTP. 공개 인터넷(Tailscale Funnel → Grok 커넥터)에 열리므로 토큰이 반드시 있어야 한다.
- *  - Authorization: Bearer <MCP_TOKEN>  (Claude Code 등)
- *  - /mcp/<MCP_TOKEN>                   (고정 헤더를 보내지 못하는 커넥터용)
+ *  - Authorization: Bearer <MCP_TOKEN>  (Grok·Claude Code 등)
+ *  - /mcp/<MCP_TOKEN>                   (고정 헤더를 보내지 못하는 커넥터용. MCP_PATH_TOKEN=1일 때만, 기본은 꺼서 404)
  * 토큰은 웹 UI에서 바뀔 수 있으므로 요청마다 config에서 읽는다.
  */
 export function mcpHttp() {
@@ -181,6 +182,7 @@ export function mcpHttp() {
     return handle(c.req.raw, '헤더');
   });
   app.all('/mcp/:token', async (c) => {
+    if (!config.mcpPathToken) return c.text('not found', 404);
     if (!tokenMatches(c.req.param('token'))) return (noteRejected(), c.text(config.mcpToken ? 'unauthorized' : 'MCP_TOKEN not set', 401));
     return handle(c.req.raw, '주소 토큰');
   });

@@ -10,6 +10,7 @@ import { config } from './config.ts';
 import * as Q from './queue.ts';
 import { lockHeld, repoInfo } from './util.ts';
 import { latestBackup } from './backup.ts';
+import { checkExposure } from './exposure.ts';
 
 export type Level = 'ok' | 'warn' | 'fail';
 export type Check = { level: Level; name: string; detail: string; fix?: string };
@@ -30,6 +31,16 @@ function secrets(): Check[] {
   out.push(item('NTFY_TOPIC', !!config.ntfy.topic, 'warn', '.env에 ntfy 토픽(추측하기 어려운 이름). 없으면 알림이 로그에만 남음'));
   if (config.ntfy.topic) out.push(item('NTFY_TOKEN', !!config.ntfy.token, 'warn', '.env에 ntfy 액세스 토큰. 공개 서버(ntfy.sh)는 토픽 이름만 알면 누구나 읽고 쓸 수 있음'));
   out.push(item('MCP_TOKEN', !!config.mcpToken, 'warn', '웹 UI 운영 화면에서 새 토큰 생성. 없으면 MCP HTTP가 모든 요청을 거부(Grok 커넥터·원격 Claude Code 불가, stdio는 가능)'));
+  if (config.mcpToken) {
+    const days = config.mcpTokenSetAt ? (Date.now() - Date.parse(config.mcpTokenSetAt)) / 86400000 : NaN;
+    // 기록이 없는 기존 토큰은 경고하지 않는다(알림 때문에 급히 바꾸다 커넥터를 끊지 않게). 다음 교체부터 기록된다
+    out.push(
+      days > 180
+        ? { level: 'warn', name: 'MCP_TOKEN 교체', detail: `${Math.floor(days)}일 전 생성`, fix: '웹 UI 운영 화면에서 새 토큰 생성 → Grok·Claude Code 커넥터에 새 값 입력' }
+        : { level: 'ok', name: 'MCP_TOKEN 교체', detail: Number.isNaN(days) ? '생성일 기록 없음(다음 교체부터 기록)' : `${Math.floor(days)}일 전 생성` },
+    );
+  }
+  if (config.mcpPathToken) out.push({ level: 'warn', name: '주소 토큰', detail: 'MCP_PATH_TOKEN=1 — /mcp/<토큰> 주소도 받는다', fix: '헤더를 보내지 못하는 커넥터가 없으면 .env에서 지운다' });
   return out;
 }
 
@@ -132,7 +143,9 @@ function service(): Check[] {
 }
 
 export async function doctor(): Promise<Check[]> {
-  return [nodeVersion(), ...secrets(), ...repos(), ...state(), ...(await tools()), ...service()];
+  // 인터넷 공개(Funnel)는 운영 기기에서만 본다. 개발용 기기는 아무것도 공개하지 않는다
+  const exposure = config.role === 'production' ? await checkExposure() : [];
+  return [nodeVersion(), ...secrets(), ...repos(), ...state(), ...(await tools()), ...service(), ...exposure];
 }
 
 const ICON: Record<Level, string> = { ok: '✅', warn: '⚠️ ', fail: '❌' };

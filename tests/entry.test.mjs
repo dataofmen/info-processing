@@ -39,7 +39,8 @@ const { assertPublicUrl, assertPublicHost, BlockedUrlError, ipBlocked, guardedFe
 const { guardProxy } = await import('../src/capture/guard-proxy.ts');
 const Q = await import('../src/queue.ts');
 const { config } = await import('../src/config.ts');
-const { mcpHttp, describeRpc } = await import('../src/mcp.ts');
+const { mcpHttp, describeRpc, TOOL_NAMES } = await import('../src/mcp.ts');
+const C = await import('../src/conversation-knowledge.ts');
 const { toHtml, safeHref, app } = await import('../src/web/server.ts');
 const { notify } = await import('../src/notify.ts');
 const mcp = mcpHttp();
@@ -175,9 +176,9 @@ test('MCP requests are logged by method and tool name only, never args or token'
   const orig = console.error;
   console.error = (...a) => lines.push(a.join(' '));
   try {
-    const r = await fetch(`http://127.0.0.1:${config.mcpPort}/mcp/${token}`, {
+    const r = await fetch(`http://127.0.0.1:${config.mcpPort}/mcp`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'user-agent': 'GrokTest/1.0' },
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'user-agent': 'GrokTest/1.0', authorization: `Bearer ${token}` },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search', arguments: { query: '아무도 몰라야 할 검색어' } } }),
     });
     await r.text();
@@ -186,19 +187,75 @@ test('MCP requests are logged by method and tool name only, never args or token'
     config.mcpToken = '';
   }
   const out = lines.join('\n');
-  assert.match(out, /MCP tools\/call search \(주소 토큰, GrokTest\/1\.0\)/);
+  assert.match(out, /MCP tools\/call search \(헤더, GrokTest\/1\.0\)/);
   assert.ok(!out.includes(token), 'token must not be logged');
   assert.ok(!out.includes('아무도 몰라야 할 검색어'), 'arguments must not be logged');
 });
 
-test('MCP over HTTP accepts the token as a Bearer header or as the last path segment', async () => {
+test('MCP over HTTP accepts the Bearer header; the path token only when MCP_PATH_TOKEN=1', async () => {
   config.mcpToken = 'a'.repeat(48);
-  assert.equal((await call('/mcp', { authorization: `Bearer ${'a'.repeat(48)}` })).status, 200);
-  assert.equal((await call(`/mcp/${'a'.repeat(48)}`)).status, 200);
-  assert.equal((await call('/mcp', { authorization: 'Bearer wrong' })).status, 401);
-  assert.equal((await call(`/mcp/${'b'.repeat(48)}`)).status, 401);
-  assert.equal((await call(`/other/${'a'.repeat(48)}`)).status, 404);
-  config.mcpToken = '';
+  try {
+    assert.equal((await call('/mcp', { authorization: `Bearer ${'a'.repeat(48)}` })).status, 200);
+    assert.equal((await call('/mcp', { authorization: 'Bearer wrong' })).status, 401);
+    assert.equal(config.mcpPathToken, false, 'path token is off by default');
+    assert.equal((await call(`/mcp/${'a'.repeat(48)}`)).status, 404, 'a correct token in the path is ignored while disabled');
+    config.mcpPathToken = true;
+    assert.equal((await call(`/mcp/${'a'.repeat(48)}`)).status, 200);
+    assert.equal((await call(`/mcp/${'b'.repeat(48)}`)).status, 401);
+    assert.equal((await call(`/other/${'a'.repeat(48)}`)).status, 404);
+  } finally {
+    config.mcpPathToken = false;
+    config.mcpToken = '';
+  }
+});
+
+test('MCP exposes no approval tool: AI callers can propose but never approve', async () => {
+  config.mcpToken = 'd'.repeat(48);
+  try {
+    const r = await fetch(`http://127.0.0.1:${config.mcpPort}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${'d'.repeat(48)}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+    });
+    const names = (await r.json()).result.tools.map((t) => t.name);
+    assert.deepEqual([...names].sort(), [...TOOL_NAMES].sort());
+    assert.ok(!names.some((n) => /review|approve/.test(n)), names.join(','));
+    assert.ok(names.includes('propose_conversation_knowledge'));
+  } finally {
+    config.mcpToken = '';
+  }
+});
+
+test('conversation candidates are approved only in the web UI, shown as plain text, same-origin only', async () => {
+  const p = await C.propose({ kind: 'insight', project: 'test', title: '웹 승인 테스트 후보', content: '<script>alert(1)</script> 본문은 글자 그대로 보여야 한다.', evidence: ['https://ok.example/a', 'javascript:alert(2)'] });
+  const page = await (await app.request('/ops/candidates')).text();
+  assert.match(page, /웹 승인 테스트 후보/);
+  assert.match(page, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.ok(!page.includes('<script>alert(1)'), 'candidate content must not render as HTML');
+  assert.ok(!/href="javascript/i.test(page), 'non-http evidence must not become a link');
+  assert.match(page, /href="https:\/\/ok\.example\/a"/);
+
+  const form = () => { const f = new FormData(); f.set('decision', 'approve'); return f; };
+  const cross = await app.request(`/ops/candidates/${p.id}`, { method: 'POST', body: form(), headers: { 'sec-fetch-site': 'cross-site' } });
+  assert.equal(cross.status, 403);
+  assert.equal(C.getCandidate(p.id).status, 'pending');
+
+  const curl = await app.request(`/ops/candidates/${p.id}`, { method: 'POST', body: form() });
+  assert.equal(curl.status, 403, 'a non-browser request (no Sec-Fetch-Site) cannot approve');
+  assert.equal(C.getCandidate(p.id).status, 'pending');
+  const tokenSet = await app.request('/ops/mcp-token/set', { method: 'POST', body: JSON.stringify({ token: 'e'.repeat(48) }), headers: { 'content-type': 'application/json' } });
+  assert.equal(tokenSet.status, 403, 'a non-browser request cannot replace the MCP token');
+
+  const bad = new FormData();
+  bad.set('decision', 'maybe');
+  assert.equal((await app.request(`/ops/candidates/${p.id}`, { method: 'POST', body: bad, headers: { 'sec-fetch-site': 'same-origin' } })).status, 400);
+  assert.equal((await app.request('/ops/candidates/..%2F..%2F.env', { method: 'POST', body: form(), headers: { 'sec-fetch-site': 'same-origin' } })).status, 400);
+
+  const ok = await app.request(`/ops/candidates/${p.id}`, { method: 'POST', body: form(), headers: { 'sec-fetch-site': 'same-origin' } });
+  assert.equal(ok.status, 200);
+  const c = C.getCandidate(p.id);
+  assert.equal(c.status, 'approved');
+  assert.ok(fs.existsSync(path.join(config.knowledgeDir, c.note_path)));
 });
 
 test('web markdown shows embedded HTML as text and drops dangerous link schemes', () => {
