@@ -101,12 +101,26 @@ ChatGPT 서버는 tailnet 주소에 접근할 수 없고, 고정 토큰(Bearer) 
 ## 설치
 ```bash
 git clone https://github.com/dataofmen/info-processing.git && cd info-processing
+cp .env.example .env && chmod 600 .env   # PIPELINE_ROLE=production 을 적는다(운영 기기 표시. 없으면 setup.sh·serve가 거부)
 ./scripts/setup.sh             # 의존성·Ollama 모델·초기화·launchd 등록·점검(doctor)
 npm run login                  # 자동화 브라우저 로그인
 vi .env                        # NTFY_TOPIC·NTFY_TOKEN, MCP_PUBLIC_URL (HOST는 127.0.0.1 유지. MCP_TOKEN은 /ops에서 생성)
 ./scripts/connect-github.sh    # (선택) knowledge·assets 비공개 저장소 생성·연결
 ```
 비밀값(ntfy 토픽·토큰, Imgur, MCP 토큰)은 `.env`에만 둔다. `.env`는 git에도 백업에도 들어가지 않는다.
+
+## 코드 반영 (운영 기기)
+```bash
+./scripts/deploy.sh
+```
+`main`의 새 코드를 운영 기기에 반영한다. 운영 기기 표시와 작업 폴더(브랜치 `main`, 수정 없음)를 확인하고, 반영할 커밋의 CI가 통과했는지, 지금 돌고 있는 단계가 없는지 본 뒤에 pull → (`package-lock.json`이 바뀌었으면) `npm ci` → 서비스 재시작 → 웹 UI 응답 확인 → `doctor` 순서로 진행한다. 확인에서 걸리면 아무것도 바꾸지 않고 멈춘다. 재시작 뒤 60초 안에 응답이 없으면 이전 코드로 되돌리는 명령을 알려 준다.
+
+## 개발용 기기
+코드를 고치고 시험하는 기기(노트북, 또는 운영 기기의 별도 작업 폴더)에서는 운영 서비스를 띄우지 않는다. knowledge에 쓰는 기기는 하나여야 한다.
+- `npm ci`만 하고 `setup.sh`는 실행하지 않는다. `.env`의 `PIPELINE_ROLE`은 비워 둔다. 비어 있으면 `serve`·`setup.sh`·`deploy.sh`가 실행을 거부한다.
+- `.env`를 만든다면 운영 데이터와 섞이지 않게 `STATE_DIR`·`KNOWLEDGE_DIR`·`ASSETS_DIR`·`INDEX_DB`를 시험용 경로로 두고, `NTFY_TOPIC`은 비우고(알림은 로그에만), `GIT_PUSH=0`으로 둔다.
+- 화면만 볼 때는 `npm run cli -- web`, 단계 하나를 시험할 때는 `npm run cli -- capture` 같은 개별 명령을 쓴다. 지식 검색은 운영 기기의 MCP에 연결한다("MCP 연결").
+- 흐름: 수정 → `npm test` → PR → 병합 → 운영 기기에서 `./scripts/deploy.sh`.
 
 ## 알림 (ntfy)
 일일 상태, 저장 완료, 추출 실패, 재로그인 필요, 단계 오류를 휴대폰 ntfy 앱으로 받는다. `NTFY_TOPIC`이 비면 알림은 로그(`data/serve.log`)에만 남는다.

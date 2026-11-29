@@ -214,6 +214,11 @@ async function main() {
     case 'web':
       return (await import('./web/server.ts')).startWeb();
     case 'serve':
+      // 웹·MCP·일정이 함께 돌며 knowledge에 쓰고 push·알림까지 한다. 쓰는 기기는 하나여야 한다
+      if (config.role !== 'production') {
+        console.error('serve는 운영 기기에서만 실행합니다. 이 기기가 운영 기기라면 .env에 PIPELINE_ROLE=production 을 적으세요.\n개발용 기기에서 화면만 볼 때는 npm run cli -- web, MCP는 npm run mcp');
+        return void (process.exitCode = 1);
+      }
       return serve();
     default:
       console.log(`사용법: npm run cli -- <명령>

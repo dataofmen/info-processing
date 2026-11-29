@@ -11,11 +11,12 @@
 |---|---|---|
 | 역할 | **운영, 24시간**. 수집·증류·reflect, 웹 UI·MCP 제공(MCP는 Funnel로 Grok에 공개) | 개발. 코드 수정·테스트·푸시, MCP로 지식 검색 |
 | launchd 서비스 | `./scripts/setup.sh`로 등록 | **등록하지 않는다** (`setup.sh`를 실행하지 않는다) |
+| `.env`의 `PIPELINE_ROLE` | `production` | 비움 (`serve`·`setup.sh`·`deploy.sh`가 거부, PLAN D21) |
 | knowledge 저장소 쓰기 | 유일한 쓰기 주체 (PLAN D3) | 쓰지 않는다 |
 | 알림·공개 MCP | `NTFY_TOPIC`·`NTFY_TOKEN`, Tailscale Funnel(:8443), Grok 커넥터 | ntfy 비움(로그로만), Funnel 켜지 않음 |
 | 데이터 | 기본 `data/` | 시험용 경로(`STATE_DIR`, `KNOWLEDGE_DIR` 등) |
 
-코드 흐름: 노트북에서 수정 → `npm test` → `main` 푸시 → GitHub Actions 통과 → 맥미니에서 반영(아래 3절).
+코드 흐름: 수정 → `npm test` → PR → 병합 → GitHub Actions 통과 → 맥미니에서 `./scripts/deploy.sh`(아래 3-3).
 
 ## 2. 이번에 바뀐 것 (`main`, 모두 CI 통과)
 
@@ -62,6 +63,13 @@
 ### 3-3. 코드 반영 (이후)
 ```bash
 cd ~/Projects/info-processing
+./scripts/deploy.sh
+```
+운영 기기 표시, 작업 폴더, CI 통과, 실행 중인 단계를 확인한 뒤 pull → 재시작 → 응답 확인 → `doctor`까지 한다(README "코드 반영").
+
+**`deploy.sh`가 들어오는 첫 반영만 손으로 한다.** 맥미니 운영본에는 아직 이 스크립트가 없다. 운영본 `.env`에는 `PIPELINE_ROLE=production`을 2026-11-29에 미리 적어 두었다(없으면 새 코드의 `serve`가 시작을 거부한다).
+```bash
+cd ~/Projects/info-processing
 git pull --ff-only && npm ci
 launchctl kickstart -k gui/$(id -u)/com.hm.info-pipeline
 npm run cli -- doctor
@@ -89,11 +97,11 @@ npm run cli -- doctor
   - 예상 못 한 재부팅(정전·업데이트) 뒤에는 FileVault 잠금 화면에서 멈춘다. 맥미니 앞에서 비밀번호를 한 번 넣으면 그 사용자로 로그인되고 서비스가 시작된다. 같은 기기의 다른 서비스도 그때까지 멈춘다.
   - 계획된 재시작은 `sudo fdesetup authrestart`(잠금 화면 없이 다시 켜짐).
   - 매일 08:00 ntfy 상태 알림이 오지 않으면 멈춘 것으로 본다. 정전이 잦으면 FileVault를 끄기보다 UPS를 단다.
-
-### 결정 대기 (제안만 됨, 구현 안 함)
-1. **`scripts/deploy.sh`**: 맥미니에서 pull → CI 통과 확인 → `npm ci` → 재시작 → `doctor`를 한 번에.
-2. **운영 기기 표시**: `.env`에 `PIPELINE_ROLE=production`이 없으면 `serve`·`setup.sh`가 거부. 노트북에서 실수로 운영 서비스를 띄우는 것을 막는다.
-3. **`.env.development.example`**: 노트북용 개발 설정 예시. `.env*` 파일이라 만들기 전에 사람에게 묻는다(상위 폴더 `TEAM.md` 규칙).
+- **자동 reflect 유지**(2026-11-29). D20 뒤에도 새벽 주제 지도 갱신은 계속 돈다. 그 결과는 재료다(PLAN D20).
+- **운영 기기 표시와 `deploy.sh`**(2026-11-29, PLAN D21). 2026-11-28에 제안만 해 두었던 세 가지를 정했다.
+  1. `scripts/deploy.sh`: 맥미니에서 한 번에 반영(3-3).
+  2. `.env`에 `PIPELINE_ROLE=production`이 없으면 `serve`·`setup.sh`·`deploy.sh`가 거부한다.
+  3. 개발용 `.env` 예시 파일은 만들지 않는다. 2번이 같은 실수를 코드에서 막으므로 README "개발용 기기"에 설정 안내만 둔다.
 
 ## 5. 확인 못 한 것
 - Grok 커넥터 실제 등록(Funnel 8443 포트, 주소 끝 토큰 방식은 xAI 문서에 없음)과 Grok에서 `capture_url` → 수집 → 증류까지의 전체 흐름
