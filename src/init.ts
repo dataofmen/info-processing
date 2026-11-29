@@ -12,6 +12,7 @@ const AGENTS = `# knowledge — 에이전트 입구
 |---|---|---|
 | \`topics/\` | 주제 지도(MOC). 개요 + 노트 목록 + 참고 자료 | AI(reflect), 새벽 1회 |
 | \`notes/*.md\` | 원자 노트. 제목 = 주장 한 문장. 끝에 \`출처: [[id]]\` | AI(reduce) |
+| ↳ 관계 속성 | \`upstream\`(앞서는 주장) · \`symmetry_pair\`(대립·보완 짝) · \`contradicts\`(반박하는 주장). 출발 노트에만 있고 근거는 본문 \`## 관계\` | 사람 승인 |
 | \`notes/sources/<id>.md\` | 출처 노트. 요약·인용·등급(tier)·원자 노트 목록 | AI(reduce) |
 | \`raw/YYYY/MM/<id>.raw.md\` | 원문(Defuddle 추출). **불변** | 캡처 스크립트 |
 | \`self/\` | 관심사 프로필, 용어집, 방법론 | 사람 승인 |

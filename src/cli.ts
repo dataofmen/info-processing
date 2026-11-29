@@ -5,6 +5,8 @@ import { initKnowledge } from './init.ts';
 import { runCapture } from './stages/capture.ts';
 import { runProcess } from './stages/process.ts';
 import { runReflect } from './stages/reflect.ts';
+import { runRelate } from './stages/relate.ts';
+import { applyApproved, listRelationCandidates, retryFailedApplies } from './relations.ts';
 import { buildIndex } from './indexer.ts';
 import { verifyAll } from './verify.ts';
 import { notify } from './notify.ts';
@@ -27,7 +29,10 @@ async function stage(name: string, fn: () => Promise<unknown>) {
         log(`중단된 작업 정리: 커밋 안 된 파일 ${undone.length}개 되돌림`, undone.slice(0, 5));
         await notify(`♻️ 중단된 작업 정리: 커밋 안 된 파일 ${undone.length}개를 되돌렸습니다. 해당 글은 다시 처리됩니다.`);
       }
+      // 웹 UI에서 승인된 관계 중 아직 노트에 못 쓴 것(승인 때 다른 단계가 돌고 있었음)을 먼저 반영한다
+      const applied = applyApproved();
       const r = await fn();
+      if (applied && !r) await buildIndex();
       return r;
     } catch (e: any) {
       log(`${name} 오류:`, e.message);
@@ -49,7 +54,13 @@ const capture = (retryWaiting = false) =>
     return n;
   });
 const process_ = () => stage('process', async () => ((await runProcess()) ? buildIndex() : 0));
-const reflect = () => stage('reflect', async () => ((await runReflect()) ? buildIndex() : 0));
+const reflect = () =>
+  stage('reflect', async () => {
+    const n = await runReflect();
+    // 주제에 엮인 새 claim과 같은 주제 claim 사이의 관계를 제안한다. 후보로만 저장하므로 색인과 무관하다
+    await runRelate().catch((e) => log('relate 오류:', e.message));
+    return n ? buildIndex() : 0;
+  });
 const backupDaily = () =>
   stage('backup', async () => {
     // 따로 띄운 프로세스에서 돌린다. 백업 폴더가 막혀도 웹·MCP·일정이 멈추지 않는다
@@ -70,8 +81,9 @@ async function health() {
   const exposure = config.role === 'production' ? `\n${await exposureLine()}` : '';
   const { listCandidates } = await import('./conversation-knowledge.ts');
   const pending = listCandidates('pending').length;
+  const relations = listRelationCandidates('pending').length;
   await notify(
-    `📋 일일 상태 ${today}\n수집 ${todays}건 · 대기 ${(c.queued || 0) + (c.captured || 0) + (c.triaged || 0)} · 증류 대기 ${c.reduced || 0} · 보류 ${c.waiting || 0} · 실패 ${c.failed || 0}\n최근 3일 수집 성공률 ${ops.capture_rate}% · 부분 저장 ${ops.partial_rate}% · 원자 노트 ${ops.claims}개\n검증 문제 ${problems.length}건${pending ? ` · 대화 지식 후보 ${pending}건 검토 대기(웹 UI 운영 화면)` : ''}${exposure}\n진단: ${action}`,
+    `📋 일일 상태 ${today}\n수집 ${todays}건 · 대기 ${(c.queued || 0) + (c.captured || 0) + (c.triaged || 0)} · 증류 대기 ${c.reduced || 0} · 보류 ${c.waiting || 0} · 실패 ${c.failed || 0}\n최근 3일 수집 성공률 ${ops.capture_rate}% · 부분 저장 ${ops.partial_rate}% · 원자 노트 ${ops.claims}개\n검증 문제 ${problems.length}건${pending ? ` · 대화 지식 후보 ${pending}건 검토 대기(웹 UI 운영 화면)` : ''}${relations ? ` · 관계 후보 ${relations}건 검토 대기(/ops/relations)` : ''}${exposure}\n진단: ${action}`,
   );
 }
 
@@ -183,6 +195,12 @@ async function main() {
     case 'ops':
       return console.log(JSON.stringify(saveOpsSnapshot(Number(opt('--days') || 3)), null, 2));
     case 'retry': {
+      const again = retryFailedApplies();
+      if (again) log(`관계 반영 재시도: ${again}건(다음 단계 시작 때)`);
+      for (const i of Q.all().filter((i) => i.relations === 'failed')) {
+        Q.save(Object.assign(i, { relations: 'pending' }));
+        log('관계 제안 재시도:', i.id);
+      }
       for (const i of Q.all().filter((i) => i.status === 'failed' || (i.status === 'waiting' && flag('--waiting')))) {
         Q.save(Object.assign(i, { status: i.raw ? 'captured' : 'queued', attempts: 0, error: undefined, waiting_stage: undefined }));
         log('재시도 대기열:', i.id);

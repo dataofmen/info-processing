@@ -36,6 +36,7 @@ test('backup on one machine and restore on another', () => {
   const item = { id: '20261127-pdf-aaaa', url: 'file://paper.pdf', platform: 'pdf', status: 'queued', origin: 'telegram', file: upload, attempts: 0, created_at: '2026-11-27T00:00:00.000Z', updated_at: '2026-11-27T00:00:00.000Z' };
   write(path.join(A.env.STATE_DIR, 'queue', `${item.id}.json`), JSON.stringify(item));
   write(path.join(A.env.STATE_DIR, 'conversation-candidates', 'conv-00000000-0000-0000-0000-000000000000.json'), '{"status":"pending"}');
+  write(path.join(A.env.STATE_DIR, 'relation-candidates', 'rel-00000000-0000-0000-0000-000000000000.json'), '{"status":"pending"}');
   write(path.join(A.env.STATE_DIR, 'schedule.json'), '{"reflect":"2026-11-27"}');
   write(path.join(K, 'notes', 'dirty.md'), 'uncommitted');
 
@@ -54,6 +55,7 @@ test('backup on one machine and restore on another', () => {
   assert.equal(restored.file, path.join(B.env.STATE_DIR, 'uploads', '1-paper.pdf'));
   assert.equal(fs.readFileSync(restored.file, 'utf8'), '%PDF fake');
   assert.ok(fs.existsSync(path.join(B.env.STATE_DIR, 'conversation-candidates', 'conv-00000000-0000-0000-0000-000000000000.json')));
+  assert.ok(fs.existsSync(path.join(B.env.STATE_DIR, 'relation-candidates', 'rel-00000000-0000-0000-0000-000000000000.json')));
   assert.equal(fs.readFileSync(path.join(B.env.STATE_DIR, 'schedule.json'), 'utf8'), '{"reflect":"2026-11-27"}');
   assert.match(r.stderr, /assets: 백업에도 원격에도 없음/);
 });

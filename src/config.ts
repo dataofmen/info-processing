@@ -11,7 +11,7 @@ export const config = {
   root,
   /** 'production'이면 운영 기기. 그 밖에는 serve·setup.sh·deploy.sh가 실행을 거부한다(운영 서비스를 다른 기기에서 실수로 띄우지 않게) */
   role: env.PIPELINE_ROLE || '',
-  /** git에 없는 운영 상태(대기열·잠금·일정·업로드·대화 후보). backup/restore 대상 */
+  /** git에 없는 운영 상태(대기열·잠금·일정·업로드·대화 후보·관계 후보). backup/restore 대상 */
   stateDir,
   uploadsDir: path.join(stateDir, 'uploads'),
   knowledgeDir: p(env.KNOWLEDGE_DIR, 'data/knowledge'),
@@ -47,6 +47,8 @@ export const config = {
     triage: list(env.LLM_TRIAGE_ORDER, 'ollama,agy'),
     reduce: list(env.LLM_REDUCE_ORDER, 'agy,codex,claude'),
     reflect: list(env.LLM_REFLECT_ORDER, 'claude'),
+    /** 관계 제안. 따로 정하지 않으면 증류(reduce)와 같은 순서 */
+    relate: list(env.LLM_RELATE_ORDER || env.LLM_REDUCE_ORDER, 'agy,codex,claude'),
   },
   agy: {
     model: env.AGY_MODEL || 'gemini-3.8-flash-low',
@@ -62,6 +64,8 @@ export const config = {
     reflectNotesPerRun: 40,
     reweavePerRun: 10,
     rawCharsForLlm: 40000,
+    relatePerRun: 10,
+    relateTargets: 120,
   },
 };
 
