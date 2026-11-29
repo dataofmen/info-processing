@@ -29,6 +29,10 @@
 | `5b2ae1f` | Ollama 모델이 없을 때(404) 재시도 없이 다음 프로바이더로, `ollama pull` 안내 | 없음(모델이 있으면 동작 동일) |
 | PR #3 | 진입점을 텔레그램 봇 → Grok 커스텀 커넥터(MCP)로(D19·D14b). ntfy 알림, 웹 UI 파일 수집, MCP 토큰 필수, 공개 주소 검사를 실제 연결에 묶음(검사 프록시·guardedFetch), 웹 UI XSS 차단 | 3절대로 설치·설정함 |
 
+| PR #5 | `npm run login`이 기본으로 X만 연다 | 없음 |
+| PR #7 | MCP 요청 로그(메서드·도구 이름만), 매일 05:00 자동 백업(`BACKUP_DIR`, 맥미니는 iCloud Drive) | 반영됨. 아래 3-5 장애 |
+| PR #8 | PLAN D20(목표를 PKM으로 재정의) | 문서만. 맥미니 운영본에는 아직 pull 안 함 |
+
 자세한 설계는 `CLAUDE.md`(Architecture·Portability), README(다시 시작·옮기기), PLAN D18.
 
 ## 3. 맥미니 상태 (2026-11-28 설치 완료)
@@ -65,6 +69,18 @@ npm run cli -- doctor
 
 ### 3-4. 기존 데이터 점검
 `b7e3b80` 이전의 `initKnowledge` 버그 때문에, 중간에 끊긴 증류가 남긴 **반쯤 쓴 노트가 이미 커밋돼 있을 수 있다**. `npm run cli -- verify`에 `type 누락`·`title 누락`이 나오면 해당 커밋과 파일을 확인하고 사람이 판단해 정리한다. 자동으로 지우지 않는다.
+
+### 3-5. 장애 기록: 첫 자동 백업에서 서비스가 12시간 43분 멈춤 (2026-11-29)
+- 05:00:06 첫 자동 백업이 iCloud Drive 폴더에 접근하자 macOS가 "node가 iCloud Drive에 접근" 허용 창을 띄웠다(시스템 로그 `tccd`: `Prompting for access to indirect object iCloud Drive by node`). 백업이 서비스 프로세스 안에서 동기 호출로 돌고 있어서, 17:43:28에 화면에서 허용을 누를 때까지 **웹 UI·MCP·일정이 모두 멈췄다**. 잠자기·재부팅은 없었다.
+- 영향: 08:00 일일 알림과 12:00 증류가 17:43에 몰려서 실행됨. 그 사이 Grok 커넥터·Claude Code의 MCP 요청은 응답을 받지 못함. 데이터 손실 없음(백업 파일은 05:00에 정상 생성, `verify` 0건, 대기열 `done 1`).
+- 지금 상태: 허용이 기록돼 이 맥미니의 현재 `node`로는 다시 뜨지 않는다. node를 다른 경로로 다시 설치하거나 새 기기로 옮기면 처음 한 번 다시 뜬다.
+- 수정(브랜치 `t3/backup-no-freeze`): 자동 백업을 따로 띄운 프로세스에서 돌리고 10분 제한을 둔다. 막히면 중단하고 ntfy로 알리며 서비스는 계속 돈다. 쓰다 만 백업 파일은 온전한 백업으로 세지 않는다. 맥미니 반영은 병합 뒤 3-3.
+
+### 3-6. 2026-11-29 맥미니에서 확인한 것
+- 운영본(`~/Projects/info-processing`)은 `main`의 PR #7까지. `doctor` 문제 0건(서비스 PATH 기준. Homebrew가 PATH에 없는 셸에서는 `pdftotext` 주의가 뜬다)
+- X 글 1건이 MCP로 들어와 수집·처리가 끝났다(대기열 `done`, 2026-11-28). 03:30 reflect는 `claude`로 끝났다(대체 프로바이더로 넘어간 로그 없음). `agy`는 설치돼 있다(로그인은 실행해 봐야 안다)
+- 17:49 Grok 커넥터 관리자(`grok-connectors-manager`)의 `initialize`·`tools/list`가 헤더 토큰으로 받아들여졌다. Grok에서 `capture_url` → 수집 → 증류 전체 흐름은 아직 확인하지 않았다
+- 맥미니에는 저장소가 둘이다: 운영본 `~/Projects/info-processing`(launchd가 실행, 손으로 고치지 않는다)과 작업용 `~/info-processing`(T3 스레드가 여는 곳, `data/`·`.env` 없음)
 
 ## 4. 결정
 
