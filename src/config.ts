@@ -9,6 +9,8 @@ const stateDir = p(env.STATE_DIR, 'data');
 
 export const config = {
   root,
+  /** 'production'이면 운영 기기. 그 밖에는 serve·setup.sh·deploy.sh가 실행을 거부한다(운영 서비스를 다른 기기에서 실수로 띄우지 않게) */
+  role: env.PIPELINE_ROLE || '',
   /** git에 없는 운영 상태(대기열·잠금·일정·업로드·대화 후보). backup/restore 대상 */
   stateDir,
   uploadsDir: path.join(stateDir, 'uploads'),
