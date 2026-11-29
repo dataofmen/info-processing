@@ -80,7 +80,7 @@ export async function runRelate() {
         if (!Array.isArray(v.relations)) throw new Error('relations 누락');
         return v.relations.filter((x: any) => x && RELATION_TYPES.includes(x.type)).slice(0, 8);
       });
-      const out = proposeRelations({ source_id: item.id, provider: r.provider, newClaims: [...freshNames], proposals: r.value });
+      const out = proposeRelations({ source_id: item.id, provider: r.provider, newClaims: [...freshNames], offered: others.map((c) => c.name), proposals: r.value });
       saved += out.saved.length;
       const unchecked = out.saved.filter((c) => c.quote_check === 'missing').length;
       finish('done', `후보 ${out.saved.length}건(확인 필요 ${unchecked}) · 탈락 ${out.dropped.length}건 (${r.provider})`);

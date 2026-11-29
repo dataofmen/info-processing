@@ -31,8 +31,13 @@ async function stage(name: string, fn: () => Promise<unknown>) {
       }
       // 웹 UI에서 승인된 관계 중 아직 노트에 못 쓴 것(승인 때 다른 단계가 돌고 있었음)을 먼저 반영한다
       const applied = applyApproved();
-      const r = await fn();
-      if (applied && !r) await buildIndex();
+      let r: unknown;
+      try {
+        r = await fn();
+      } finally {
+        // 단계가 색인을 만들지 않았으면(할 일이 없었거나 실패) 반영한 관계가 검색·화면에 보이도록 여기서 만든다
+        if (applied && !r) await buildIndex().catch((e) => log('색인 실패', e.message));
+      }
       return r;
     } catch (e: any) {
       log(`${name} 오류:`, e.message);

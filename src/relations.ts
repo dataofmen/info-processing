@@ -109,8 +109,10 @@ export function quoteInRaw(quote: string, raw: string | null): boolean {
   return !!raw && q.length >= MIN_QUOTE && squash(raw).includes(q);
 }
 
-/** 한 줄로, 위키링크가 되지 않게 */
-const oneLine = (s: string) => s.replace(/\s+/g, ' ').replace(/\[\[/g, '[').replace(/\]\]/g, ']').trim();
+/** 한 줄로. 구절은 원문 글자 그대로 둔다(대조에 쓰인다) */
+const flat = (s: string) => s.replace(/\s+/g, ' ').trim();
+/** 노트·화면에 쓸 때: 구절 안의 [[...]]가 위키링크가 되지 않게 */
+const unlink = (s: string) => flat(s).replace(/\[\[/g, '[').replace(/\]\]/g, ']');
 
 const relationsOf = (data: Record<string, any>, type: RelationType): string[] => (Array.isArray(data[type]) ? data[type].map(relationTarget).filter((x: unknown): x is string => !!x) : []);
 
@@ -119,9 +121,11 @@ const relationsOf = (data: Record<string, any>, type: RelationType): string[] =>
  * 증류가 낸 관계 제안을 걸러 후보로 저장한다. knowledge에는 아무것도 쓰지 않는다.
  * newClaims: 이 출처에서 나온 claim. 출발·도착 중 하나는 여기 있어야 한다(근거 구절이 이 출처의 원문이므로).
  */
-export function proposeRelations(input: { source_id: string; provider: string; newClaims: string[]; proposals: RelationProposal[] }) {
+export function proposeRelations(input: { source_id: string; provider: string; newClaims: string[]; offered?: string[]; proposals: RelationProposal[] }) {
   const raw = rawBody(input.source_id);
   const fresh = new Set(input.newClaims);
+  // offered: 모델에게 보여 준 이름 전부. 주면 그 밖의 claim(다른 주제)을 가리키는 제안은 받지 않는다
+  const offered = input.offered && new Set([...input.offered, ...input.newClaims]);
   const existing = all();
   const saved: RelationCandidate[] = [];
   const dropped: string[] = [];
@@ -130,12 +134,13 @@ export function proposeRelations(input: { source_id: string; provider: string; n
   for (const p of input.proposals.slice(0, 20)) {
     const from = String(p?.from ?? '').trim();
     const to = String(p?.to ?? '').trim();
-    const quote = oneLine(String(p?.quote ?? '')).slice(0, MAX_QUOTE);
+    const quote = flat(String(p?.quote ?? '')).slice(0, MAX_QUOTE);
     const drop = (why: string) => dropped.push(`${why}: ${from || '?'} → ${to || '?'}`);
     const type = p?.type;
     if (!isType(type)) { drop('모르는 관계 타입'); continue; }
     if (from === to) { drop('자기 자신'); continue; }
     if (!fresh.has(from) && !fresh.has(to)) { drop('이 출처의 claim이 아님'); continue; }
+    if (offered && !(offered.has(from) && offered.has(to))) { drop('보여 준 목록 밖의 claim'); continue; }
     const fromDoc = readClaim(from);
     if (!fromDoc) { drop('출발 claim 없음'); continue; }
     if (!isClaim(to)) { drop('도착 claim 없음'); continue; }
@@ -147,7 +152,7 @@ export function proposeRelations(input: { source_id: string; provider: string; n
       from,
       to,
       type,
-      label: oneLine(String(p?.label ?? '')).slice(0, MAX_LABEL),
+      label: unlink(String(p?.label ?? '')).slice(0, MAX_LABEL),
       quote,
       source_id: input.source_id,
       quote_check: quoteInRaw(quote, raw) ? 'found' : 'missing',
@@ -176,7 +181,7 @@ export function reviewRelation(id: string, decision: 'approve' | 'reject', opts:
     return { id, status: c.status };
   }
   if (!isClaim(c.from) || !isClaim(c.to)) throw new Error('출발 또는 도착 claim이 더 이상 없습니다');
-  const quote = oneLine(opts.quote?.trim() ? opts.quote : c.quote).slice(0, MAX_QUOTE);
+  const quote = flat(opts.quote?.trim() ? opts.quote : c.quote).slice(0, MAX_QUOTE);
   if (!quoteInRaw(quote, rawBody(c.source_id))) throw new Error('근거 구절이 원문에 없습니다. 원문에서 구절을 그대로 복사해 넣어 주세요');
   Object.assign(c, { status: 'approved', reviewed_at: now(), quote, quote_check: 'found' });
   writeJson(location(id), c);
@@ -184,7 +189,7 @@ export function reviewRelation(id: string, decision: 'approve' | 'reject', opts:
 }
 
 // ---------------- 반영(파이프라인) ----------------
-export const relationLine = (c: Pick<RelationCandidate, 'type' | 'to' | 'quote' | 'source_id'>) => `- ${c.type}:: [[${c.to}]] — ${oneLine(c.quote)} ([[${c.source_id}]])`;
+export const relationLine = (c: Pick<RelationCandidate, 'type' | 'to' | 'quote' | 'source_id'>) => `- ${c.type}:: [[${c.to}]] — ${unlink(c.quote)} ([[${c.source_id}]])`;
 
 /** 출발 claim에 리스트 항목과 `## 관계` 한 줄을 더한다. 이미 있으면 그대로 둔다 */
 export function addRelation(doc: { data: Record<string, any>; body: string }, c: Pick<RelationCandidate, 'type' | 'to' | 'quote' | 'source_id'>) {
@@ -226,24 +231,43 @@ export function applyApproved(): number {
       log(`관계 반영 실패 ${c.id}: ${why}`);
       writeJson(location(c.id), { ...c, apply_error: why });
     };
+    // 쓴 뒤 커밋 전에 무슨 일이 나든 노트를 되돌린다. 남겨 두면 다음 단계의 커밋에 검증 없이 섞여 들어간다
+    let written = false, committed = false;
+    const restore = () => {
+      try {
+        gitK(['checkout', '-q', 'HEAD', '--', rel]);
+      } catch (e: any) {
+        log(`관계 반영 되돌리기 실패 ${rel}: ${String(e.message).split('\n')[0]}`);
+      }
+    };
     try {
       const doc = readClaim(c.from);
       if (!doc || !isClaim(c.to)) { fail('출발 또는 도착 claim이 없습니다'); continue; }
       if (!quoteInRaw(c.quote, rawBody(c.source_id))) { fail('근거 구절이 원문에 없습니다'); continue; }
       if (gitK(['status', '--porcelain', '--', rel]).trim()) continue;
       const next = addRelation(doc, c);
+      written = true;
       writeFile(claimFile(c.from), stringifyDoc(next.data, next.body));
       const problems = verifyAll({ only: [rel] });
       if (problems.length) {
-        gitK(['checkout', '-q', 'HEAD', '--', rel]);
+        restore();
         fail(`verify 실패(되돌림): ${problems.slice(0, 3).join(' / ')}`);
         continue;
       }
       gitCommit(config.knowledgeDir, `relation: ${c.type} ${c.from} → ${c.to} (${c.source_id})`, [rel]);
+      committed = true;
       writeJson(location(c.id), { ...c, applied_at: now() });
       applied++;
     } catch (e: any) {
-      fail(String(e.message || e).split('\n')[0].slice(0, 200));
+      const why = String(e.message || e).split('\n')[0].slice(0, 200);
+      // 커밋까지 됐으면 되돌리지 않는다. 반영 시각만 못 적은 것이라 다음 실행이 같은 내용임을 보고 표시한다
+      if (committed) log(`관계 반영 기록 실패 ${c.id}: ${why}`);
+      else {
+        if (written) restore();
+        try {
+          fail(why);
+        } catch {}
+      }
     }
   }
   if (applied) log(`관계 반영: ${applied}건`);

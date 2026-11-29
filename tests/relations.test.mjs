@@ -71,7 +71,7 @@ const claim = (title, source, topics, extra = '') =>
   stringifyDoc({ type: 'claim', title, sources: [source], tags: ['llm-평가'], created: '2026-11-30T00:00:00.000Z', processed_by: 'test', reflected: true, topics }, `# ${title}\n\n본문.${extra}\n\n---\n출처: [[${source}|출처]]`);
 
 initKnowledge();
-put(`raw/2026/11/${SRC}.raw.md`, stringifyDoc({ id: SRC, title: '평가 글', source: 'https://example.com/eval' }, `측정이 먼저다. 실패 유형을 분류하지 않으면\n개선할 방향을 알 수 없다.\n\n<!-- p.2 -->\n반면 정답률만 보는 팀은 **회귀**를 놓친다. 비용은 $& 만큼 든다.`));
+put(`raw/2026/11/${SRC}.raw.md`, stringifyDoc({ id: SRC, title: '평가 글', source: 'https://example.com/eval' }, `측정이 먼저다. 실패 유형을 분류하지 않으면\n개선할 방향을 알 수 없다.\n\n<!-- p.2 -->\n반면 정답률만 보는 팀은 **회귀**를 놓친다. 비용은 $& 만큼 든다. 원문은 [[지식 노트]]를 연결한다.`));
 put(`raw/2026/11/${OLD}.raw.md`, stringifyDoc({ id: OLD, title: '예전 글', source: 'https://example.com/old' }, '지표는 제품 목표에서 나온다.'));
 for (const id of [SRC, OLD]) put(`notes/sources/${id}.md`, stringifyDoc({ type: 'source', id, title: id, raw: `raw/2026/11/${id}.raw.md`, tier: 'deep', claims: id === SRC ? [A, B] : [E, X] }, `# ${id}\n\n## 원문\n- [[${id}.raw|원문 보기]]`));
 put(`notes/${A}.md`, claim(A, SRC, [TOPIC]));
@@ -178,6 +178,11 @@ test('more relations append to the same section; a quote cannot inject links or 
   const more = R.addRelation(doc, { type: 'contradicts', to: E, quote: '비용은 $& 만큼\n든다 [[없는 노트]]', source_id: SRC });
   assert.deepEqual(more.data.contradicts, [`[[${E}]]`]);
   assert.ok(more.body.includes(`([[${SRC}]])\n- contradicts:: [[${E}]] — 비용은 $& 만큼 든다 [없는 노트] ([[${SRC}]])\n\n## 관련\n`), more.body);
+  // 원문에 [[...]]가 들어 있어도 구절은 글자 그대로 대조하고, 노트에 쓸 때만 링크가 되지 않게 푼다
+  const [linked] = R.proposeRelations({ source_id: SRC, provider: 'test', newClaims: [A], proposals: [{ from: A, to: B, type: 'contradicts', label: 'x', quote: '원문은 [[지식 노트]]를 연결한다' }] }).saved;
+  assert.deepEqual([linked.quote, linked.quote_check], ['원문은 [[지식 노트]]를 연결한다', 'found']);
+  assert.ok(R.relationLine(linked).includes('— 원문은 [지식 노트]를 연결한다 ('));
+  R.reviewRelation(linked.id, 'reject');
   // 관련·출처 줄이 없는 본문에도 붙는다
   const bare = R.addRelation({ data: { type: 'claim' }, body: '# 제목\n\n본문.' }, { type: 'symmetry_pair', to: A, quote: QUOTE, source_id: SRC });
   assert.ok(bare.body.endsWith(`본문.\n\n## 관계\n- symmetry_pair:: [[${A}]] — ${QUOTE} ([[${SRC}]])\n`));
@@ -215,7 +220,8 @@ test('relate proposes only for newly distilled sources, against claims of the sa
     relations: [
       { from: A, to: E, type: 'contradicts', label: '목표보다 실패 분류', quote: '측정이 먼저다' + '.' + ' 실패 유형을 분류하지 않으면' },
       { from: E, to: A, type: 'upstream', label: '기존 주장이 출발', quote: '반면 정답률만 보는 팀은 회귀를 놓친다' },
-      { from: B, to: X, type: 'upstream', label: '요약한 구절', quote: '정답률만 보면 회귀를 못 본다는 것이 요지다' },
+      { from: B, to: E, type: 'upstream', label: '요약한 구절', quote: '정답률만 보면 회귀를 못 본다는 것이 요지다' },
+      { from: B, to: X, type: 'contradicts', label: '보여 주지 않은 다른 주제의 주장', quote: QUOTE },
       { from: B, to: E, type: 'related', label: '없는 타입', quote: QUOTE },
     ],
   };
@@ -227,7 +233,7 @@ test('relate proposes only for newly distilled sources, against claims of the sa
   assert.ok(prompts[0].includes('실패 유형을 분류하지 않으면'), 'the raw text is in the prompt');
 
   const made = R.listRelationCandidates('pending');
-  assert.deepEqual(made.map((c) => `${c.from}>${c.to}:${c.type}:${c.quote_check}`).sort(), [`${A}>${E}:contradicts:found`, `${B}>${X}:upstream:missing`, `${E}>${A}:upstream:found`].sort());
+  assert.deepEqual(made.map((c) => `${c.from}>${c.to}:${c.type}:${c.quote_check}`).sort(), [`${A}>${E}:contradicts:found`, `${B}>${E}:upstream:missing`, `${E}>${A}:upstream:found`].sort());
   assert.ok(made.every((c) => c.source_id === SRC && c.proposed_by === 'ollama'));
   assert.equal(Q.get(SRC).relations, 'done');
   assert.equal(Q.get(OLD).relations, undefined);
@@ -273,8 +279,8 @@ test('relations are reviewed in the web UI only: same-origin browser requests, p
   assert.ok(R.getRelationCandidate(made.id).applied_at, 'the earlier approval is applied too');
   assert.deepEqual(readDoc(path.join(K, `notes/${A}.md`)).data.symmetry_pair, [`[[${X}]]`]);
   const b = readDoc(path.join(K, `notes/${B}.md`));
-  assert.deepEqual(b.data.upstream, [`[[${A}]]`, `[[${X}]]`]);
-  assert.ok(b.body.includes(`- upstream:: [[${X}]] — 반면 정답률만 보는 팀은 회귀를 놓친다 ([[${SRC}]])`));
+  assert.deepEqual(b.data.upstream, [`[[${A}]]`, `[[${E}]]`]);
+  assert.ok(b.body.includes(`- upstream:: [[${E}]] — 반면 정답률만 보는 팀은 회귀를 놓친다 ([[${SRC}]])`));
   assert.equal(readDoc(path.join(K, `notes/${X}.md`)).data.symmetry_pair, undefined, 'no inverse on the target');
   assert.equal(dirty(), '');
   assert.deepEqual(verifyAll(), []);
@@ -297,6 +303,24 @@ test('a failed apply can be retried after the cause is fixed', () => {
   assert.equal(R.applyApproved(), 1);
   assert.ok(R.getRelationCandidate(failed.id).applied_at);
   assert.deepEqual(readDoc(path.join(K, `notes/${A}.md`)).data.upstream, [`[[${E}]]`]);
+  assert.equal(dirty(), '');
+});
+
+test('a note written but not committed is restored when the apply breaks midway', () => {
+  const [c] = R.proposeRelations({ source_id: SRC, provider: 'test', newClaims: [B], proposals: [{ from: B, to: X, type: 'contradicts', label: 'x', quote: QUOTE }] }).saved;
+  R.reviewRelation(c.id, 'approve');
+  const before = read(`notes/${B}.md`);
+  // 커밋이 실패하게 만든다(훅이 거절)
+  const hook = path.join(K, '.git', 'hooks', 'pre-commit');
+  fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  assert.equal(R.applyApproved(), 0);
+  fs.rmSync(hook);
+  assert.equal(read(`notes/${B}.md`), before, 'the half-applied note must not stay for the next stage to commit');
+  assert.equal(dirty(), '');
+  assert.ok(R.getRelationCandidate(c.id).apply_error);
+  R.retryFailedApplies();
+  assert.equal(R.applyApproved(), 1);
+  assert.deepEqual(readDoc(path.join(K, `notes/${B}.md`)).data.contradicts, [`[[${X}]]`]);
   assert.equal(dirty(), '');
 });
 
