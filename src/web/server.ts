@@ -16,6 +16,8 @@ import * as R from '../relations.ts';
 import { buildIndex } from '../indexer.ts';
 import { TOOL_NAMES } from '../mcp.ts';
 import { lastExposure } from '../exposure.ts';
+import { lastNotify } from '../notify.ts';
+import { redistillStatus, redistillTargets } from '../stages/redistill.ts';
 import { CSS, GRAPH_JS } from './assets.ts';
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -482,6 +484,23 @@ app.get('/ops', (c) => {
   const tokenAge = Number.isNaN(tokenDays) ? '생성일 기록 없음' : `${tokenDays}일 전 생성`;
   const claudeCmd = `claude mcp add --transport http knowledge ${mcpPublic} --header "Authorization: Bearer <MCP_TOKEN>"`;
   const suggestions = m.suggestions.map((x) => `<li>${esc(x)}</li>`).join('');
+  // 재증류(D24·D25): 알림이 가지 않아도 진행·증거·멈춤을 여기서 볼 수 있어야 한다
+  const left = redistillTargets();
+  const rd = redistillStatus();
+  const pct = (a: number, b: number) => (b ? `${a}/${b}` : '-');
+  const runRows = [...rd.runs]
+    .reverse()
+    .map((r) => {
+      const a = r.audit;
+      const audit = !a ? '-' : 'skipped' in a ? `못 함(${esc(a.skipped)})` : `${pct(a.unsupported, a.sentences)}${a.sources < a.selected ? ' · 일부만' : ''}`;
+      return `<tr><td>${esc(r.at.slice(0, 16).replace('T', ' '))}</td><td>${r.done}${r.failed ? ` <span class="warn">(실패 ${r.failed})</span>` : ''}</td><td>${r.removed} → ${r.added}</td><td>${r.review ? pct(r.review.flagged, r.review.sentences) : '-'}</td><td>${audit}</td><td>${r.verify ? r.verify[1] : '-'}</td><td>${r.halted ? `<span class="warn">${esc(r.halted)}</span>` : '계속'}</td></tr>`;
+    })
+    .join('');
+  const redistill =
+    left.pending.length || left.failed.length || rd.runs.length || rd.halted
+      ? `<section class="mcp-panel"><h2>원자 노트 재증류</h2><div class="mcp-grid"><div><b>상태</b><span>${rd.halted ? `<span class="warn">⛔ 스스로 멈춤: ${esc(rd.halted.reason)}</span><br><small class="muted">확인한 뒤 npm run cli -- retry</small>` : rd.finished ? '완료' : config.limits.redistillPerRun ? `진행 중 · 매일 05:20에 ${config.limits.redistillPerRun}건` : '일정 꺼짐(명령으로만)'}</span></div><div><b>남은 출처</b><span>${left.pending.length}건${left.failed.length ? ` · <span class="warn">실패 ${left.failed.length}건</span>` : ''}</span></div><div><b>알림(ntfy)</b><span>${lastNotify ? `${lastNotify.ok ? '' : '<span class="warn">'}${esc(lastNotify.detail)}${lastNotify.ok ? '' : '</span>'} <small class="muted">(${esc(lastNotify.at.slice(11, 16))} UTC)</small>` : '<span class="muted">재시작 뒤 보낸 알림 없음</span>'}</span></div></div>
+${runRows ? `<h3>최근 실행의 증거</h3><div class="tablewrap"><table class="ops-table"><thead><tr><th>실행(UTC)</th><th>출처</th><th>노트</th><th>전수 검수 지적/문장</th><th>표본 재검수 원문 밖/문장</th><th>검증 문제</th><th>결과</th></tr></thead><tbody>${runRows}</tbody></table></div><p class="muted">멈춤 기준: 표본 재검수의 원문 밖 문장 ${Math.round(config.limits.auditHaltRate * 100)}% 초과 · 3건 연속 실패 · 검증 문제 증가 · 재검수 3회 연속 불가</p>` : ''}</section>`
+      : '';
   const body = `<h1 class="h">운영</h1>
 <h2>최근 3일 운영 품질</h2>
 <section class="stats">
@@ -493,6 +512,7 @@ app.get('/ops', (c) => {
 </section>
 <div class="cols"><section><h2>플랫폼별</h2><div class="tablewrap"><table class="ops-table"><thead><tr><th>플랫폼</th><th>입력</th><th>수집</th><th>실패</th><th>보류</th></tr></thead><tbody>${platformRows || '<tr><td colspan="5">데이터 없음</td></tr>'}</tbody></table></div></section>
 <section><h2>자동 진단</h2><ul class="diagnosis">${suggestions}</ul><p class="muted">증류 provider · ${providerRows}</p></section></div>
+${redistill}
 <section class="mcp-panel"><h2>MCP 연결</h2><div class="mcp-grid"><div><b>상태</b><span>서비스 실행 중 · ${esc(mcpAuth)}</span></div><div><b>외부 주소</b><code>${esc(mcpPublic)}</code></div><div><b>로컬 주소</b><code>http://127.0.0.1:${config.mcpPort}/mcp</code></div><div><b>도구</b><span>${mcpTools.map(esc).join(' · ')}</span></div><div><b>인터넷 공개</b><span>${exposure}</span></div><div><b>대화 지식 후보</b><span><a href="/ops/candidates">검토 대기 ${pendingCandidates}건 →</a> (승인은 여기서만)</span></div><div><b>관계 후보</b><span><a href="/ops/relations">검토 대기 ${pendingRelations}건 →</a> (MCP에는 없음)</span></div></div><div class="tokenbox"><div><b>MCP_TOKEN</b><span>${config.mcpToken ? `설정됨 · ${esc(tokenAge)}` : '설정 안 됨'}</span></div><button type="button" class="ghost" id="rotate-mcp-token">새 토큰 생성·복사</button></div><div id="new-token-box" class="new-token" hidden><b>새 토큰</b><code id="new-token-value" style="user-select:all;cursor:pointer" title="눌러서 복사"></code><span id="new-token-note"></span></div><h3>Claude Code 등록</h3><pre class="cmd"><code>${esc(claudeCmd)}</code></pre><h3>Grok 등록</h3><p class="muted">Grok "MCP 서버 추가" → 서버 URL은 아래 주소, 헤더 키 <code>Authorization</code>, 값 <code>Bearer &lt;MCP_TOKEN&gt;</code>(Tailscale Funnel 주소여야 합니다). 주소 끝에 토큰을 붙이는 방식은 ${config.mcpPathToken ? '<b>켜져 있습니다</b>(MCP_PATH_TOKEN=1). 쓰지 않으면 끄세요' : '꺼져 있습니다(헤더를 못 보내는 커넥터만 .env에 MCP_PATH_TOKEN=1)'}.</p><pre class="cmd"><code>${esc(mcpPublic)}</code></pre><p class="muted">토큰은 3~6개월마다, 또는 유출이 의심되면 바로 새로 만드세요. 새로 만들면 기존 커넥터는 즉시 끊기므로 Grok·Claude Code에 새 값을 넣습니다.</p><p class="muted">저장된 기존 토큰은 다시 표시하지 않습니다. 새 토큰은 이 브라우저에서 직접 생성한 뒤 서버에 저장하며, 생성 순간 자동으로 클립보드에 복사됩니다.</p></section><script>
 (()=>{const btn=document.getElementById('rotate-mcp-token'),box=document.getElementById('new-token-box'),val=document.getElementById('new-token-value');
 const make=()=>{const a=new Uint8Array(24);crypto.getRandomValues(a);return Array.from(a,b=>b.toString(16).padStart(2,'0')).join('')};

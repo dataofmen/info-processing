@@ -81,11 +81,13 @@ test('restore rejects a file that is not a pipeline backup', () => {
 
 test('doctor reports secrets as set without printing their values', () => {
   const secret = { MCP_TOKEN: 'mcp-secret-value-123', NTFY_TOPIC: 'topic-secret-value-456', NTFY_TOKEN: 'tk_ntfy-secret-value-789' };
-  const d = spawnSync(process.execPath, ['src/cli.ts', 'doctor'], { cwd: repo, env: { ...A.env, ...secret }, encoding: 'utf8' });
+  // NTFY_URL: 닿지 않는 주소. 점검이 토큰을 바깥으로 보내지 않게 하고, 확인 실패도 값 없이 보고되는지 본다
+  const d = spawnSync(process.execPath, ['src/cli.ts', 'doctor'], { cwd: repo, env: { ...A.env, ...secret, NTFY_URL: 'http://127.0.0.1:9' }, encoding: 'utf8' });
   const out = d.stdout + d.stderr;
   assert.match(out, /MCP_TOKEN: 설정됨/);
   assert.match(out, /NTFY_TOPIC: 설정됨/);
   assert.match(out, /NTFY_TOKEN: 설정됨/);
+  assert.match(out, /ntfy 알림: 확인 실패/, 'an alert channel that cannot be reached is reported');
   for (const v of Object.values(secret)) assert.ok(!out.includes(v), `doctor printed a secret value`);
   assert.match(out, /knowledge 저장소: main@/);
 });
