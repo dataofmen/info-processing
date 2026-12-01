@@ -11,6 +11,8 @@ import * as Q from './queue.ts';
 import { lockHeld, repoInfo } from './util.ts';
 import { latestBackup } from './backup.ts';
 import { checkExposure } from './exposure.ts';
+import { checkNtfy } from './notify.ts';
+import { redistillStatus, redistillTargets } from './stages/redistill.ts';
 
 export type Level = 'ok' | 'warn' | 'fail';
 export type Check = { level: Level; name: string; detail: string; fix?: string };
@@ -145,7 +147,23 @@ function service(): Check[] {
 export async function doctor(): Promise<Check[]> {
   // 인터넷 공개(Funnel)는 운영 기기에서만 본다. 개발용 기기는 아무것도 공개하지 않는다
   const exposure = config.role === 'production' ? await checkExposure() : [];
-  return [nodeVersion(), ...secrets(), ...repos(), ...state(), ...(await tools()), ...service(), ...exposure];
+  return [nodeVersion(), ...secrets(), ...(await alerts()), ...repos(), ...state(), ...redistill(), ...(await tools()), ...service(), ...exposure];
+}
+
+/** 알림이 실제로 가는가. 토큰이 거절되면 멈춤·상태 알림이 모두 사라진다 */
+async function alerts(): Promise<Check[]> {
+  const r = await checkNtfy();
+  if (!r) return [];
+  return [{ level: r.ok ? 'ok' : 'warn', name: 'ntfy 알림', detail: r.detail, fix: r.ok ? undefined : 'ntfy 계정에서 액세스 토큰을 새로 만들어 .env의 NTFY_TOKEN을 바꾼 뒤 재시작. 그동안 상태는 웹 UI 운영 화면에서 본다' }];
+}
+
+/** 옛 형식 노트 재증류의 진행과 멈춤 여부 */
+function redistill(): Check[] {
+  const left = redistillTargets();
+  const st = redistillStatus();
+  if (!left.pending.length && !left.failed.length && !st.halted) return [];
+  if (st.halted) return [{ level: 'warn', name: '재증류', detail: `스스로 멈춤: ${st.halted.reason}`, fix: '원인을 확인한 뒤 npm run cli -- retry (웹 UI 운영 화면에 최근 실행의 증거가 있다)' }];
+  return [{ level: 'ok', name: '재증류', detail: `남은 출처 ${left.pending.length}건${left.failed.length ? ` · 실패 ${left.failed.length}건(retry로 다시)` : ''}${config.limits.redistillPerRun ? ` · 하루 ${config.limits.redistillPerRun}건` : ' · 일정 꺼짐'}` }];
 }
 
 const ICON: Record<Level, string> = { ok: '✅', warn: '⚠️ ', fail: '❌' };

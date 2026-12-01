@@ -249,7 +249,7 @@ LLM 제품 팀의 평가 담당자가 자기 팀의 회귀 사고를 돌아보�
 | 증류가 제대로 돌고 있다 | 실패 건수 | 3건 연속 실패, 또는 5건 이상 중 30% 초과 실패 |
 | 검수가 실제로 돌았다 | 검수 실행 여부 | 3번 이어서 못 함 |
 
-멈추면 알림(`⛔ 멈춤: 이유`)이 가고, `npm run cli -- retry` 전까지 일정으로는 돌지 않는다. 기록은 `redistill --status`로 본다(최근 5회). 전수 검수 모델은 `LLM_REVIEW_ORDER`(기본 `claude,codex`), 표본 재검수 모델은 `LLM_AUDIT_ORDER`(기본 `codex,agy:gemini-4-neon-medium,claude`, 증류·전수 검수에 쓴 모델은 건너뜀), 표본 수는 `AUDIT_PER_RUN`(기본 3). `agy:<모델>`·`ollama:<모델>`은 같은 도구를 그 모델로 부른다. 독립성은 이름이 아니라 실제 모델로 가린다: 노트를 쓴 모델에게는 검수를 맡기지 않고, 다른 모델이 없으면 검수하지 못한 것으로 친다. 새로 수집한 글도 같은 전수 검수를 거치며(`REVIEW_ON_DISTILL=0`이면 끔), 검수가 실패하면 `reviewed` 없이 쓴다.
+멈추면 알림(`⛔ 멈춤: 이유`)이 가고, `npm run cli -- retry` 전까지 일정으로는 돌지 않는다. 기록은 웹 UI 운영 화면(`/ops`의 "원자 노트 재증류": 남은 출처, 멈춤 여부, 최근 실행의 증거, 마지막 알림 전송 결과)이나 `redistill --status`로 본다(최근 5회). 알림 토큰이 거절되면 알림은 조용히 사라지므로 `doctor`가 "ntfy 알림"으로 인증 여부를 확인한다. 전수 검수 모델은 `LLM_REVIEW_ORDER`(기본 `claude,codex`), 표본 재검수 모델은 `LLM_AUDIT_ORDER`(기본 `codex,agy:gemini-4-neon-medium,claude`, 증류·전수 검수에 쓴 모델은 건너뜀), 표본 수는 `AUDIT_PER_RUN`(기본 3). `agy:<모델>`·`ollama:<모델>`은 같은 도구를 그 모델로 부른다. 독립성은 이름이 아니라 실제 모델로 가린다: 노트를 쓴 모델에게는 검수를 맡기지 않고, 다른 모델이 없으면 검수하지 못한 것으로 친다. 새로 수집한 글도 같은 전수 검수를 거치며(`REVIEW_ON_DISTILL=0`이면 끔), 검수가 실패하면 `reviewed` 없이 쓴다.
 
 ```bash
 npm run cli -- redistill --status        # 남은 출처·실패한 출처·멈춤 여부·최근 실행의 증거

@@ -252,6 +252,16 @@ test('relations are reviewed in the web UI only: same-origin browser requests, p
   await buildIndex({ embeddings: false }); // 운영 화면은 색인을 읽는다
   assert.match(await (await app.request('/ops')).text(), /href="\/ops\/relations"/);
 
+  // 재증류의 진행·증거·멈춤은 알림이 가지 않아도 운영 화면에서 보인다
+  assert.match(await (await app.request('/ops')).text(), /원자 노트 재증류[\s\S]*남은 출처<\/b><span>\d+건/, 'old-format sources are counted');
+  const state = path.join(config.stateDir, 'redistill.json');
+  fs.writeFileSync(state, JSON.stringify({ failed: {}, started: true, halted: { reason: '검수한 문장 21개 중 7개를 <b>원문</b>이 뒷받침하지 않음', at: '2026-12-01T14:07:59.815Z' }, runs: [{ at: '2026-12-01T14:07:59.815Z', done: 4, failed: 0, removed: 18, added: 13, dropped: 0, lint: 0, loose: 0, verify: [0, 0], review: { sentences: 65, flagged: 2, fixed: 1, cut_sentences: 0, cut_claims: 1 }, audit: { selected: 3, sources: 3, sentences: 21, unsupported: 7, unverified: 0, providers: ['codex'], examples: [] }, halted: '검수한 문장 21개 중 7개를 <b>원문</b>이 뒷받침하지 않음' }] }));
+  const ops = await (await app.request('/ops')).text();
+  assert.ok(ops.includes('원자 노트 재증류') && ops.includes('⛔ 스스로 멈춤'));
+  assert.ok(ops.includes('&lt;b&gt;원문&lt;/b&gt;') && !ops.includes('<b>원문</b>'), 'the stop reason is shown as text');
+  assert.ok(ops.includes('<td>18 → 13</td>') && ops.includes('<td>2/65</td>') && ops.includes('<td>7/21</td>'), 'the evidence of the last run is listed');
+  fs.rmSync(state);
+
   const form = (o = {}) => new URLSearchParams({ decision: 'approve', ...o });
   const post = (id, body, site) => app.request(`/ops/relations/${id}`, { method: 'POST', body, headers: site ? { 'sec-fetch-site': site } : {} });
   assert.equal((await post(made.id, form())).status, 403, 'a plain curl from an agent is refused');
