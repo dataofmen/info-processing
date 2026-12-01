@@ -33,6 +33,7 @@ Object.assign(process.env, {
   OLLAMA_URL: `http://127.0.0.1:${ollama.address().port}`,
   LLM_RELATE_ORDER: 'ollama',
   LLM_REDUCE_ORDER: 'ollama',
+  REVIEW_ON_DISTILL: '0',
   MCP_TOKEN: '',
   NTFY_TOPIC: '',
 });
@@ -333,7 +334,7 @@ test('distilling a source marks it for relation proposals only when it produced 
   };
   mk('20261130-web-cccc3333', 'deep');
   mk('20261130-web-dddd4444', 'light');
-  reply = { summary: ['요약'], why_saved: '이유', quotes: [], tags: ['t'], claims: [{ title: '새로 증류된 주장은 관계 없이 태어난다', body: '본문.' }] };
+  reply = { summary: ['요약'], why_saved: '이유', quotes: [], tags: ['t'], claims: [{ title: '새로 증류된 주장은 관계 없이 태어난다', body: '새 글의 주장은 관계 없이 태어난다. 관계는 따로 정한다.', context: '시험용 글에서 관계를 다루는 방식을 설명한 대목이다.', quotes: [{ text: '관계는 여기서 정하지 않는다.' }] }] };
   const before = R.listRelationCandidates().length;
   assert.equal(await runProcess(), 2);
   assert.equal(Q.get('20261130-web-cccc3333').relations, 'pending');
