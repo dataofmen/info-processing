@@ -131,6 +131,8 @@ test('style rules: the claim body stands alone and is written in plain form', ()
   assert.deepEqual(D.lintClaim(D.normalizeClaim(claim())), []);
   assert.match(D.lintClaim(D.normalizeClaim(claim({ body: '작성자는 출력을 직접 읽으라고 한다. 원문은 그 이유를 든다.' }))).join(), /글·작성자/);
   assert.match(D.lintClaim(D.normalizeClaim(claim({ body: '출력을 직접 읽어야 합니다. 그래야 고칠 곳이 보입니다.' }))).join(), /평서체/);
+  assert.deepEqual(D.lintClaim(D.normalizeClaim(claim({ body: '기존 인건비는 줄일 수 있는 예산이 아니다. 변동 인건비가 대상이다.' }))), [], '"아니다" is plain form');
+  assert.match(D.lintClaim(D.normalizeClaim(claim({ limits: ['작은 팀에서만 통해요'] }))).join(), /평서체/);
   assert.match(D.lintClaim(D.normalizeClaim(claim({ context: '' }))).join(), /context/);
   assert.match(D.lintClaim(D.normalizeClaim(claim({ title: '평가' }))).join(), /title/);
   assert.equal(D.normalizeClaim({ title: '제목만 있다' }), null);

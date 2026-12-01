@@ -143,7 +143,14 @@ const para = (s: unknown) =>
     .join('\n\n');
 
 const SOURCE_REF = /(작성자|글쓴이|필자|저자|발표자)(는|가|의|도|에 따르면)|원문(은|에서|에 따르면|에는|이 |의 )|이 (글|영상|기사|논문|보고서|스레드|트윗|게시물|문서)(은|는|에서|의|이|에)|본문(에서|은|에는)/;
-const POLITE = /(니다|세요|어요|아요|에요|예요|군요|네요)[.!?…"')\]]*(\s|$)/;
+const ENDING = /(니다|세요|해요|돼요|어요|아요|에요|예요|군요|네요|까요|나요|죠)[.!?…"')\]]*(?=\s|$)/g;
+/** 합니다체·해요체로 끝나는 문장이 있는가. "아니다"처럼 받침 ㅂ 없이 "니다"로 끝나는 평서형은 제외한다 */
+const polite = (text: string) =>
+  [...text.matchAll(ENDING)].some((m) => {
+    if (m[1] !== '니다') return true;
+    const prev = text.charCodeAt(m.index! - 1) - 0xac00;
+    return prev >= 0 && prev < 11172 && prev % 28 === 17;
+  });
 
 /** LLM이 준 주장 하나를 다듬는다. 제목·본문이 없으면 null */
 export function normalizeClaim(c: any): Claim | null {
@@ -162,9 +169,9 @@ export function normalizeClaim(c: any): Claim | null {
 export function lintClaim(c: Claim): string[] {
   const out: string[] = [];
   if (c.title.length < 12 || c.title.length > 60) out.push('title은 12~60자');
-  if (POLITE.test(c.title)) out.push('title은 평서체(…다)');
+  if (polite(c.title)) out.push('title은 평서체(…다)');
   if (SOURCE_REF.test(c.body)) out.push('body가 글·작성자를 가리킴(그 내용은 context로)');
-  if ([c.body, c.context, ...c.limits].some((t) => POLITE.test(t))) out.push('평서체(…다)로 쓸 것');
+  if ([c.body, c.context, ...c.limits].some(polite)) out.push('평서체(…다)로 쓸 것');
   if (c.context.length < 15) out.push('context 누락');
   if (c.body.length > 700) out.push('body가 너무 김(700자 이내)');
   return out;
