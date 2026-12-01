@@ -63,6 +63,16 @@ test('checkExposure reads tailscale without throwing, even when the command fail
   try {
     process.env.TAILSCALE_BIN = fake('ok', `echo '{"AllowFunnel":{"h:8443":true},"Web":{"h:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:4322"}}}}}'`);
     assert.equal((await checkExposure())[0].level, 'ok');
+    // macOS 앱 실행 파일처럼: 셸 환경(PWD·SHLVL·TERM)이 없으면 JSON 대신 GUI 메시지를 찍는 경우
+    process.env.TAILSCALE_BIN = fake('gui', `if [ -z "$TERM" ] || [ -z "$SHLVL" ]; then echo "The Tailscale GUI failed to start"; else echo '{"AllowFunnel":{"h:8443":true},"Web":{"h:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:4322"}}}}}'; fi`);
+    const saved = { TERM: process.env.TERM, SHLVL: process.env.SHLVL };
+    delete process.env.TERM;
+    delete process.env.SHLVL;
+    try {
+      assert.equal((await checkExposure())[0].level, 'ok', 'works under launchd, which has no TERM/SHLVL');
+    } finally {
+      for (const [k, v] of Object.entries(saved)) if (v !== undefined) process.env[k] = v;
+    }
     process.env.TAILSCALE_BIN = fake('down', 'echo "failed to connect to local Tailscale" >&2; exit 1');
     const down = await checkExposure();
     assert.equal(down[0].level, 'warn');

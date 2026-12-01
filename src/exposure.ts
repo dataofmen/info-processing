@@ -94,12 +94,15 @@ export function checkExposure(timeoutMs = 10_000): Promise<Check[]> {
   const unknown = (detail: string): Check[] => [{ level: 'warn', name: 'MCP 공개(Funnel)', detail: `확인 불가 — ${detail}`, fix: 'Tailscale 앱이 켜져 있고 로그인돼 있는지 확인' }];
   if (!bin) return Promise.resolve(unknown('tailscale 명령을 찾지 못함(TAILSCALE_BIN으로 지정 가능)'));
   return new Promise((resolve) => {
-    execFile(bin, ['funnel', 'status', '--json'], { timeout: timeoutMs, encoding: 'utf8' }, (err, stdout) => {
+    // macOS 앱 안의 실행 파일은 셸에서 부른 것처럼 보일 때(PWD·SHLVL·TERM)만 CLI로 동작한다.
+    // launchd 서비스에는 이 값들이 없어서, 그대로 부르면 JSON 대신 "Tailscale GUI failed to start"만 찍는다(2026-12-01 확인)
+    const env = { ...process.env, PWD: process.env.PWD || process.cwd(), SHLVL: process.env.SHLVL || '1', TERM: process.env.TERM || 'xterm' };
+    execFile(bin, ['funnel', 'status', '--json'], { timeout: timeoutMs, encoding: 'utf8', env }, (err, stdout) => {
       if (err) return resolve(unknown(String(err.message).split('\n')[0].slice(0, 160)));
       try {
         resolve(assessFunnel(JSON.parse(stdout.trim() || '{}'), { mcpPort: config.mcpPort, webPort: config.webPort, publicUrl: config.mcpPublicUrl }));
       } catch {
-        resolve(unknown('tailscale 출력 형식을 읽지 못함'));
+        resolve(unknown(`tailscale 출력이 JSON이 아님: ${stdout.trim().split('\n')[0].slice(0, 80) || '(빈 출력)'}`));
       }
     });
   });
