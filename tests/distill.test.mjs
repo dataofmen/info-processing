@@ -34,6 +34,9 @@ Object.assign(process.env, {
   OLLAMA_URL: `http://127.0.0.1:${ollama.address().port}`,
   LLM_REDUCE_ORDER: 'ollama',
   LLM_REDISTILL_ORDER: 'ollama',
+  LLM_AUDIT_ORDER: 'ollama',
+  LLM_REVIEW_ORDER: 'ollama',
+  REVIEW_ON_DISTILL: '0', // 전수 검수는 아래 전용 테스트에서만 켠다
   MCP_TOKEN: '',
   NTFY_TOPIC: '',
 });
@@ -47,6 +50,7 @@ const D = await import('../src/distill.ts');
 const R = await import('../src/relations.ts');
 const { runProcess } = await import('../src/stages/process.ts');
 const RD = await import('../src/stages/redistill.ts');
+const A = await import('../src/audit.ts');
 
 const K = config.knowledgeDir;
 const git = (...a) => execFileSync('git', ['-c', 'core.quotepath=false', ...a], { cwd: K, encoding: 'utf8' }).trim();
@@ -401,4 +405,146 @@ test('when everything is redistilled and woven back, empty topic maps are remove
   assert.equal(git('status', '--porcelain'), '');
   assert.equal(RD.finishRedistill(), null, 'only once');
   assert.deepEqual(verifyAll(), []);
+});
+
+// ---------------- 증거와 자동 멈춤(D25) ----------------
+const GOOD = '실패 유형을 분류하지 않으면 개선할 방향을 알 수 없다';
+const verdicts = (...rows) => ({ notes: [{ note: 1, sentences: rows.map((r, i) => ({ n: i + 1, ...r })) }] });
+
+test('an independent check judges every sentence and believes support only when its quote is in the raw text', async () => {
+  const id = enqueue(RAW + pad(1200));
+  replies = [reduced([claim({ title: '검수 대상이 되는 주장은 문장마다 판정받는다' })])];
+  assert.equal(await runProcess(), 1);
+  assert.deepEqual(A.claimSentences(readDoc(path.join(K, 'notes/검수 대상이 되는 주장은 문장마다 판정받는다.md')).body), ['출력을 직접 읽고 실패를 분류해야 무엇을 고칠지 정할 수 있다.', '분류 없이 만든 채점기는 엉뚱한 것을 잰다.'], 'only the claim paragraph, not context or quotes');
+
+  prompts.length = 0;
+  replies = [verdicts({ supported: true, quote: GOOD }, { supported: true, quote: GOOD }, { supported: false, reason: '채점기가 엉뚱한 것을 잰다는 말은 원문에 없다' })];
+  const a = await A.auditSource(id);
+  assert.ok(prompts[0].includes('1. 검수 대상이 되는 주장은') && prompts[0].includes('2. 출력을 직접 읽고') && prompts[0].includes('3. 분류 없이 만든'), 'the title is judged first, then each body sentence');
+  assert.deepEqual({ sentences: a.sentences, unverified: a.unverified }, { sentences: 3, unverified: 0 });
+  assert.deepEqual(a.unsupported, [{ note: '검수 대상이 되는 주장은 문장마다 판정받는다', sentence: '분류 없이 만든 채점기는 엉뚱한 것을 잰다.', reason: '채점기가 엉뚱한 것을 잰다는 말은 원문에 없다' }]);
+
+  replies = [verdicts({ supported: true, quote: GOOD }, { supported: true, quote: '검수자가 지어낸 근거 구절이다' }, { supported: true, quote: '출력 100개를 직접 읽어야 한다' })];
+  const b = await A.auditSource(id);
+  assert.deepEqual({ unsupported: b.unsupported.length, unverified: b.unverified }, { unsupported: 0, unverified: 1 }, 'a "supported" verdict with a made-up quote is not counted as support');
+
+  replies = [verdicts({ supported: true, quote: GOOD }, { supported: true, quote: GOOD })];
+  await assert.rejects(A.auditSource(id), /판정 누락/, 'a reply that skips a sentence is rejected');
+  assert.equal(git('status', '--porcelain'), '', 'auditing writes nothing to the knowledge repo');
+});
+
+test('redistill stops itself on bad evidence and stays stopped until asked', async () => {
+  const ids = [5, 6, 7].map((n) => `20261104-web-old0000${n}`);
+  for (const id of ids) {
+    put(`raw/2026/11/${id}.raw.md`, stringifyDoc({ id, title: `옛 글 ${id}`, source: `https://example.com/${id}`, platform: 'web' }, RAW + pad(1200)));
+    put(`notes/sources/${id}.md`, stringifyDoc({ type: 'source', id, title: `옛 글 ${id}`, raw: `raw/2026/11/${id}.raw.md`, tier: 'deep' }, `# 옛 글\n\n## 원문\n- [[${id}.raw|원문 보기]]`));
+  }
+  commit('old fixture 4');
+
+  // 세 출처가 이어서 실패하면 남은 것을 더 건드리지 않는다
+  replies = [reduced([claim({ quotes: [{ text: '지어낸 인용문이다 정말로' }] })])];
+  const bad = await RD.runRedistill({ limit: 10 });
+  assert.equal(bad.done, 0);
+  assert.match(bad.halted, /3건이 이어서 실패/);
+  assert.match(RD.closeRun(bad).line, /⛔ 멈춤/);
+  assert.match(RD.redistillStatus().halted.reason, /이어서 실패/);
+  prompts.length = 0;
+  const idle = await RD.runRedistill({ limit: 10 });
+  assert.equal(idle.done + idle.failedNow, 0);
+  assert.equal(prompts.length, 0, 'a stopped run does not call any model');
+  assert.equal(RD.retryRedistill(), 3);
+  assert.equal(RD.resumeRedistill(), true);
+  assert.equal(RD.redistillStatus().halted, undefined);
+
+  // 형식은 통과했지만 검수에서 원문 밖 문장이 많으면 멈춘다
+  replies = [reduced([claim()])];
+  const ok = await RD.runRedistill({ limit: 10 });
+  assert.deepEqual({ done: ok.done, halted: ok.halted, ids: ok.ids }, { done: 3, halted: undefined, ids });
+  const keep = config.limits.auditMinSentences;
+  config.limits.auditMinSentences = 4;
+  try {
+    replies = [verdicts({ supported: true, quote: GOOD }, { supported: false, reason: '원문에 없다' }, { supported: true, quote: GOOD })];
+    const audit = await A.auditBatch(ok.ids);
+    assert.deepEqual({ sources: audit.sources, sentences: audit.sentences, unsupported: audit.unsupported }, { sources: 3, sentences: 9, unsupported: 3 }, 'the title is judged as a sentence too');
+    const end = RD.closeRun(ok, audit);
+    assert.match(end.halted, /9개 중 3개를 원문이 뒷받침하지 않음/);
+    assert.match(end.line, /표본 재검수 3건: 문장 9개 중 원문 밖 3개/);
+    const last = RD.redistillStatus().runs.at(-1);
+    assert.deepEqual({ done: last.done, verify: last.verify, halted: !!last.halted }, { done: 3, verify: [0, 0], halted: true });
+  } finally {
+    config.limits.auditMinSentences = keep;
+  }
+  RD.resumeRedistill();
+
+  // 검수를 못 한 실행이 세 번 이어지면 증거 없이 계속하지 않는다
+  const nothing = { ...idle, halted: undefined };
+  assert.equal(RD.closeRun(nothing, { skipped: '검수 모델 사용량 제한' }).halted, undefined);
+  assert.equal(RD.closeRun(nothing, { skipped: '검수 모델 사용량 제한' }).halted, undefined);
+  assert.match(RD.closeRun(nothing, { skipped: '검수 모델 사용량 제한' }).halted, /검수를 3번 이어서/);
+  RD.resumeRedistill();
+
+  // 전체 검증 문제가 늘면 멈춘다
+  put('notes/깨진 링크를 가진 노트.md', stringifyDoc({ type: 'claim', title: '깨진 링크를 가진 노트', sources: [ids[0]] }, `# 깨진 링크를 가진 노트\n\n[[없는 노트]]\n\n---\n출처: [[${ids[0]}|출처]]`));
+  assert.match(RD.closeRun({ ...nothing, done: 1, verifyBefore: 0 }).halted, /검증 문제가 0건에서 1건으로/);
+  fs.rmSync(path.join(K, 'notes/깨진 링크를 가진 노트.md'));
+  RD.resumeRedistill();
+  assert.deepEqual(verifyAll(), []);
+});
+
+test('before a note is written another model checks every sentence; flagged ones are rewritten once, then cut', async () => {
+  config.limits.reviewOnDistill = true;
+  try {
+    const id = enqueue(RAW + pad(1200));
+    prompts.length = 0;
+    const ok = { supported: true, quote: GOOD };
+    replies = [
+      // 증류: 주장 둘
+      reduced([
+        claim({ title: '실패 유형을 먼저 분류해야 개선 방향이 보인다', body: '실패 유형을 분류하지 않으면 개선할 방향을 알 수 없다. 그래서 채점기 개발 비용이 절반으로 준다.' }),
+        claim({ title: '모든 팀은 반드시 출력을 전부 읽어야만 한다', body: '출력 100개를 직접 읽어야 한다. 자동 채점기는 그 뒤에 만든다.' }),
+      ]),
+      // 검수: 첫 주장의 둘째 문장과 둘째 주장의 제목을 지적
+      { notes: [{ note: 1, sentences: [{ n: 1, ...ok }, { n: 2, ...ok }, { n: 3, supported: false, reason: '비용이 절반으로 준다는 말은 원문에 없다' }] }, { note: 2, sentences: [{ n: 1, supported: false, reason: '원문은 모든 팀에 강제하지 않는다' }, { n: 2, ...ok }, { n: 3, ...ok }] }] },
+      // 고쳐 쓰기
+      { claims: [{ note: 1, title: '실패 유형을 먼저 분류해야 개선 방향이 보인다', body: '실패 유형을 분류하지 않으면 개선할 방향을 알 수 없다. 그래서 채점기 개발이 쉬워진다.' }, { note: 2, title: '출력은 반드시 전부 읽어야만 한다', body: '출력 100개를 직접 읽어야 한다. 자동 채점기는 그 뒤에 만든다.' }] },
+      // 다시 검수: 첫 주장의 고친 문장도 원문 밖, 둘째 주장은 제목이 여전히 원문 밖
+      { notes: [{ note: 1, sentences: [{ n: 1, ...ok }, { n: 2, ...ok }, { n: 3, supported: false, reason: '쉬워진다는 말도 원문에 없다' }] }, { note: 2, sentences: [{ n: 1, supported: false, reason: '여전히 원문보다 강하다' }, { n: 2, ...ok }, { n: 3, ...ok }] }] },
+    ];
+    assert.equal(await runProcess(), 1);
+    assert.equal(prompts.length, 4, 'distill, check, rewrite, check again');
+    assert.match(prompts[2], /비용이 절반으로 준다는 말은 원문에 없다/, 'the rewrite is told what was wrong');
+    assert.deepEqual(sourceOf(id).data.claims, ['실패 유형을 먼저 분류해야 개선 방향이 보인다'], 'a claim whose title stays unsupported is not written');
+    const note = readDoc(path.join(K, 'notes/실패 유형을 먼저 분류해야 개선 방향이 보인다.md'));
+    assert.equal(note.data.reviewed, 'ollama');
+    assert.deepEqual(A.claimSentences(note.body), ['실패 유형을 분류하지 않으면 개선할 방향을 알 수 없다.'], 'a sentence that stays unsupported after one rewrite is cut');
+    assert.deepEqual(verifyAll(), []);
+
+    // 검수 응답이 망가지면: 새 수집은 검수 표시 없이 쓰고, 재증류는 옛 노트를 그대로 둔다
+    const plain = enqueue(RAW + pad(1200));
+    replies = [reduced([claim({ title: '검수가 실패해도 새 글의 노트는 남는다' })]), { broken: true }];
+    assert.equal(await runProcess(), 1);
+    assert.equal(readDoc(path.join(K, 'notes/검수가 실패해도 새 글의 노트는 남는다.md')).data.reviewed, undefined);
+    assert.deepEqual(sourceOf(plain).data.claims, ['검수가 실패해도 새 글의 노트는 남는다']);
+
+    const old = '20261105-web-old00008';
+    put(`raw/2026/11/${old}.raw.md`, stringifyDoc({ id: old, title: '검수 없이는 바꾸지 않는 글', source: `https://example.com/${old}`, platform: 'web' }, RAW + pad(1200)));
+    put('notes/검수 없이는 바뀌지 않는 옛 주장.md', stringifyDoc({ type: 'claim', title: '검수 없이는 바뀌지 않는 옛 주장', sources: [old], reflected: true }, `# 검수 없이는 바뀌지 않는 옛 주장\n\n본문.\n\n---\n출처: [[${old}|출처]]`));
+    put(`notes/sources/${old}.md`, stringifyDoc({ type: 'source', id: old, title: '검수 없이는 바꾸지 않는 글', raw: `raw/2026/11/${old}.raw.md`, tier: 'deep', claims: ['검수 없이는 바뀌지 않는 옛 주장'] }, `# 글\n\n## 원문\n- [[${old}.raw|원문 보기]]`));
+    commit('old fixture 5');
+    replies = [reduced([claim({ title: '검수를 못 받은 새 주장' })]), { broken: true }];
+    const r = await RD.runRedistill({ ids: [old] });
+    assert.equal(r.done, 0);
+    assert.ok(exists('notes/검수 없이는 바뀌지 않는 옛 주장.md') && !exists('notes/검수를 못 받은 새 주장.md'));
+    assert.equal(git('status', '--porcelain'), '');
+
+    // 검수를 통과하면 바뀌고, 실행 기록에 검수 수치가 남는다
+    RD.retryRedistill();
+    replies = [reduced([claim({ title: '검수를 통과한 새 주장이 옛 주장을 대신한다' })]), { notes: [{ note: 1, sentences: [{ n: 1, ...ok }, { n: 2, ...ok }, { n: 3, ...ok }] }] }];
+    const done = await RD.runRedistill({ ids: [old] });
+    assert.deepEqual(done.review, { sentences: 3, flagged: 0, fixed: 0, cut_sentences: 0, cut_claims: 0 });
+    assert.match(RD.closeRun(done).line, /전수 검수 문장 3개 중 지적 0개/);
+    assert.equal(readDoc(path.join(K, 'notes/검수를 통과한 새 주장이 옛 주장을 대신한다.md')).data.reviewed, 'ollama');
+  } finally {
+    config.limits.reviewOnDistill = false;
+  }
 });

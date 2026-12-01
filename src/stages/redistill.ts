@@ -14,9 +14,38 @@ import { gitCommit, gitRevert, log, now, readDoc, readJson, stringifyDoc, walk, 
 import { LINK_RE, RELATION_TYPES, relationTarget, verifyAll } from '../verify.ts';
 import { DISTILL_VERSION } from '../distill.ts';
 import { dropCandidatesFor } from '../relations.ts';
+import type { AuditSummary } from '../audit.ts';
 import { distill, writeReduced } from './process.ts';
 
-type State = { failed: Record<string, { error: string; at: string }>; started?: boolean; finished?: boolean };
+/** 재증류 한 번의 기록. 사람이 확인하지 않아도 되게 하는 증거다 */
+export type Run = {
+  at: string;
+  done: number;
+  failed: number;
+  removed: number;
+  added: number;
+  /** 원문에 없는 구절만 있어 버린 주장 수 */
+  dropped: number;
+  lint: number;
+  /** 원문에 없는 숫자가 남아 '수치 대조 필요'가 붙은 노트 수 */
+  loose: number;
+  /** 전체 verify 문제 수(재증류 전 → 후) */
+  verify?: [number, number];
+  /** 쓰기 전 전수 검수: 검수한 문장, 지적된 문장, 고쳐 쓴 문장, 지운 문장, 버린 주장 */
+  review?: { sentences: number; flagged: number; fixed: number; cut_sentences: number; cut_claims: number };
+  audit?: AuditSummary;
+  halted?: string;
+};
+type State = {
+  failed: Record<string, { error: string; at: string }>;
+  started?: boolean;
+  finished?: boolean;
+  /** 스스로 멈춘 이유. 있으면 일정으로는 돌지 않는다(`retry`로 푼다) */
+  halted?: { reason: string; at: string };
+  /** 검수를 하지 못한 실행이 이어진 횟수 */
+  auditSkips?: number;
+  runs?: Run[];
+};
 export const redistillStatePath = () => path.join(config.stateDir, 'redistill.json');
 const readState = (): State => ({ failed: {}, ...readJson<Partial<State>>(redistillStatePath(), {}) });
 /** 상태를 쓰기 직전에 다시 읽어 고친다. 배치가 도는 사이 `retry`가 비운 실패 기록을 옛 값으로 덮어쓰지 않는다 */
@@ -24,6 +53,19 @@ function updateState(change: (s: State) => void) {
   const s = readState();
   change(s);
   writeJson(redistillStatePath(), s);
+}
+
+/** 멈춤 여부와 최근 기록 */
+export const redistillStatus = () => {
+  const s = readState();
+  return { halted: s.halted, finished: !!s.finished, runs: (s.runs || []).slice(-5) };
+};
+
+/** 스스로 멈춘 재증류를 다시 돌게 한다. 멈춰 있었으면 true */
+export function resumeRedistill(): boolean {
+  const was = !!readState().halted;
+  if (was) updateState((s) => Object.assign(s, { halted: undefined, auditSkips: 0 }));
+  return was;
 }
 
 const sourceFile = (id: string) => kpath('notes', 'sources', `${id}.md`);
@@ -164,18 +206,34 @@ async function redistillOne(id: string) {
   } catch (e: any) {
     log(`redistill ${id}: 관계 후보 정리 실패(노트는 바뀌었음):`, String(e.message).slice(0, 160));
   }
-  return { removed: old.length, added: r.value.claims.length, dropped: r.value.dropped, lint: r.value.lint.length, provider: r.provider };
+  return { removed: old.length, added: r.value.claims.length, dropped: r.value.dropped, lint: r.value.lint.length, loose: r.value.claims.filter((c) => c.loose_numbers?.length).length, review: r.value.review, provider: r.provider };
 }
+
+/** 이어서 실패하면 멈춘다: 같은 원인(모델·프롬프트·원문 형식)으로 남은 출처를 계속 깎아 먹지 않게 */
+const MAX_STREAK = 3;
+const MAX_FAIL_RATE = 0.3;
 
 /**
  * 재증류를 limit건까지 돌린다. ids를 주면 그 출처만(이미 2판이어도 다시).
  * 사용량 제한이나 시간 한도에 걸리면 멈추고, 남은 것은 다음 실행에서 이어 간다.
  * 시간 한도는 출처와 출처 사이에서만 본다(시작한 출처는 끝까지 한다).
+ * 스스로 멈춘 상태(halted)면 ids를 직접 준 경우가 아닌 한 아무것도 하지 않는다. 연속 실패가 쌓이면 스스로 멈춘다.
  */
 export async function runRedistill(opts: { limit?: number; ids?: string[]; minutes?: number } = {}) {
+  const idle = (halted?: string) => ({ done: 0, failedNow: 0, removed: 0, added: 0, dropped: 0, lint: 0, loose: 0, review: { sentences: 0, flagged: 0, fixed: 0, cut_sentences: 0, cut_claims: 0 }, ids: [] as string[], verifyBefore: 0, halted, ...(({ pending, failed }) => ({ pending: pending.length, failed: failed.length }))(redistillTargets()) });
+  const stopped = readState().halted;
+  if (stopped && !opts.ids?.length) {
+    log(`redistill: 멈춰 있음(${stopped.reason}) — retry로 풀 때까지 돌지 않습니다`);
+    return idle(stopped.reason);
+  }
   const targets = opts.ids?.length ? opts.ids.filter((id) => fs.existsSync(sourceFile(id))) : redistillTargets().pending;
+  if (!targets.length) return idle();
   const until = Date.now() + (opts.minutes ?? config.limits.redistillMinutes) * 60_000;
-  let done = 0, removed = 0, added = 0;
+  const verifyBefore = verifyAll().length;
+  let done = 0, removed = 0, added = 0, dropped = 0, lint = 0, loose = 0, failedNow = 0, streak = 0;
+  let halted: string | undefined;
+  const ids: string[] = [];
+  const review = { sentences: 0, flagged: 0, fixed: 0, cut_sentences: 0, cut_claims: 0 };
   for (const id of targets.slice(0, opts.limit ?? targets.length)) {
     if (Date.now() > until) {
       log('redistill: 시간 한도 — 다음 실행에서 이어 갑니다');
@@ -184,8 +242,14 @@ export async function runRedistill(opts: { limit?: number; ids?: string[]; minut
     try {
       const r = await redistillOne(id);
       done++;
+      streak = 0;
+      ids.push(id);
       removed += r.removed;
       added += r.added;
+      dropped += r.dropped;
+      lint += r.lint;
+      loose += r.loose;
+      if (r.review) for (const k of Object.keys(review) as (keyof typeof review)[]) review[k] += r.review[k];
       updateState((s) => {
         Object.assign(s, { started: true, finished: false });
         delete s.failed[id];
@@ -198,9 +262,42 @@ export async function runRedistill(opts: { limit?: number; ids?: string[]; minut
       }
       updateState((s) => (s.failed[id] = { error: String(e.message).slice(0, 300), at: now() }));
       log(`redistill ${id} 실패(옛 노트 유지):`, String(e.message).slice(0, 200));
+      failedNow++;
+      if (++streak >= MAX_STREAK) {
+        halted = `출처 ${MAX_STREAK}건이 이어서 실패(마지막: ${String(e.message).slice(0, 120)})`;
+        break;
+      }
     }
   }
+  const tried = done + failedNow;
+  if (!halted && tried >= 5 && failedNow / tried > MAX_FAIL_RATE) halted = `이번 실행 ${tried}건 중 ${failedNow}건 실패`;
   const left = redistillTargets();
   log(`redistill: ${done}건 완료(노트 ${removed} → ${added}) · 남은 출처 ${left.pending.length} · 실패 ${left.failed.length}`);
-  return { done, removed, added, pending: left.pending.length, failed: left.failed.length };
+  return { done, failedNow, removed, added, dropped, lint, loose, review, ids, verifyBefore, halted, pending: left.pending.length, failed: left.failed.length };
+}
+
+/**
+ * 재증류 한 번을 닫는다(reflect·검수가 끝난 뒤). 증거를 기록하고, 증거가 나쁘면 스스로 멈춘다:
+ * 연속·다수 실패, 전체 verify 문제가 늘어남, 검수에서 원문이 뒷받침하지 않는 문장이 많음, 검수를 여러 번 못 함.
+ * 알림에 쓸 한 줄과 멈춘 이유를 돌려준다.
+ */
+export function closeRun(r: Awaited<ReturnType<typeof runRedistill>>, audit?: AuditSummary): { line: string; halted?: string } {
+  const after = r.done ? verifyAll().length : r.verifyBefore;
+  let halted = r.halted;
+  if (!halted && after > r.verifyBefore) halted = `전체 검증 문제가 ${r.verifyBefore}건에서 ${after}건으로 늘어남`;
+  let skips = 0;
+  if (audit && 'skipped' in audit) skips = (readState().auditSkips || 0) + 1;
+  if (audit && !('skipped' in audit) && audit.sentences >= config.limits.auditMinSentences && audit.unsupported / audit.sentences > config.limits.auditHaltRate)
+    halted ||= `검수한 문장 ${audit.sentences}개 중 ${audit.unsupported}개를 원문이 뒷받침하지 않음`;
+  if (!halted && skips >= 3) halted = `검수를 ${skips}번 이어서 하지 못함(${(audit as { skipped: string }).skipped})`;
+  const run: Run = { at: now(), done: r.done, failed: r.failedNow, removed: r.removed, added: r.added, dropped: r.dropped, lint: r.lint, loose: r.loose, verify: [r.verifyBefore, after], review: r.review.sentences ? r.review : undefined, audit, halted };
+  updateState((s) => {
+    s.runs = [...(s.runs || []), run].slice(-30);
+    if (audit) s.auditSkips = skips;
+    if (halted) s.halted = { reason: halted, at: run.at };
+  });
+  const reviewLine = r.review.sentences ? ` · 전수 검수 문장 ${r.review.sentences}개 중 지적 ${r.review.flagged}개(고침 ${r.review.fixed}, 문장 삭제 ${r.review.cut_sentences}, 주장 제외 ${r.review.cut_claims})` : '';
+  const auditLine = !audit ? '' : 'skipped' in audit ? ` · 표본 재검수 못 함(${audit.skipped})` : ` · 표본 재검수 ${audit.sources}건: 문장 ${audit.sentences}개 중 원문 밖 ${audit.unsupported}개${audit.unverified ? `, 확인 못 함 ${audit.unverified}개` : ''}(${audit.providers.join(',')})`;
+  const line = `♻️ 재증류 ${r.done}건: 노트 ${r.removed} → ${r.added}${r.failedNow ? ` · 실패 ${r.failedNow}건` : ''}${r.dropped ? ` · 근거 없는 주장 ${r.dropped}건 버림` : ''}${r.loose ? ` · 수치 대조 필요 ${r.loose}개` : ''} · 검증 문제 ${after}건${reviewLine}${auditLine} · 남은 출처 ${r.pending}건${halted ? `\n⛔ 멈춤: ${halted}. 확인한 뒤 retry로 다시 돌립니다.` : ''}`;
+  return { line, halted };
 }

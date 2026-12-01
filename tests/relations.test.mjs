@@ -33,6 +33,7 @@ Object.assign(process.env, {
   OLLAMA_URL: `http://127.0.0.1:${ollama.address().port}`,
   LLM_RELATE_ORDER: 'ollama',
   LLM_REDUCE_ORDER: 'ollama',
+  REVIEW_ON_DISTILL: '0',
   MCP_TOKEN: '',
   NTFY_TOPIC: '',
 });

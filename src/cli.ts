@@ -6,7 +6,8 @@ import { runCapture } from './stages/capture.ts';
 import { runProcess } from './stages/process.ts';
 import { runReflect } from './stages/reflect.ts';
 import { runRelate } from './stages/relate.ts';
-import { finishRedistill, redistillTargets, retryRedistill, runRedistill } from './stages/redistill.ts';
+import { closeRun, finishRedistill, redistillStatus, redistillTargets, resumeRedistill, retryRedistill, runRedistill } from './stages/redistill.ts';
+import { auditBatch } from './audit.ts';
 import { applyApproved, listRelationCandidates, retryFailedApplies } from './relations.ts';
 import { buildIndex } from './indexer.ts';
 import { verifyAll } from './verify.ts';
@@ -75,15 +76,20 @@ const reflect = () =>
 const redistill = (opts: { limit?: number; ids?: string[] } = {}) =>
   stage('redistill', async () => {
     const r = await runRedistill(opts);
-    if (!r.done) return 0;
+    if (!r.done && !r.failedNow) return 0;
     try {
       // reflect는 한 번에 reflectNotesPerRun개씩 엮는다. 방금 만든 노트를 다 엮을 때까지(최대 5번)
-      for (let i = 0; i < 5 && (await runReflect()); i++);
-      await wrapUpRedistill();
+      if (r.done) for (let i = 0; i < 5 && (await runReflect()); i++);
     } finally {
+      // 사람이 확인하지 않아도 되게, 실행마다 증거를 남기고 증거가 나쁘면 스스로 멈춘다(D25)
+      const audit = r.done ? await auditBatch(r.ids).catch((e) => ({ skipped: `검수 오류: ${String(e.message).slice(0, 120)}` })) : undefined;
+      const end = closeRun(r, audit);
+      log(end.line);
+      await notify(end.line);
       // 노트는 이미 바뀌어 커밋되었다. reflect가 실패해도 지워진 노트가 검색에 남지 않게 색인은 다시 만든다
-      await buildIndex();
+      if (r.done) await buildIndex();
     }
+    if (r.done) await wrapUpRedistill();
     return r.done;
   });
 /** 재증류가 끝났으면(남은 출처 없음 + 새 노트가 모두 주제에 엮임) 빈 주제 지도를 정리하고 알린다 */
@@ -116,7 +122,8 @@ async function health() {
   const pending = listCandidates('pending').length;
   const relations = listRelationCandidates('pending').length;
   const old = redistillTargets();
-  const oldLine = old.pending.length + old.failed.length ? `\n재증류 남은 출처 ${old.pending.length}건${old.failed.length ? ` · 실패 ${old.failed.length}건` : ''}` : '';
+  const stopped = redistillStatus().halted;
+  const oldLine = old.pending.length + old.failed.length ? `\n재증류 남은 출처 ${old.pending.length}건${old.failed.length ? ` · 실패 ${old.failed.length}건` : ''}${stopped ? ` · ⛔ 멈춰 있음(${stopped.reason})` : ''}` : '';
   await notify(
     `📋 일일 상태 ${today}\n수집 ${todays}건 · 대기 ${(c.queued || 0) + (c.captured || 0) + (c.triaged || 0)} · 증류 대기 ${c.reduced || 0} · 보류 ${c.waiting || 0} · 실패 ${c.failed || 0}\n최근 3일 수집 성공률 ${ops.capture_rate}% · 부분 저장 ${ops.partial_rate}% · 원자 노트 ${ops.claims}개\n검증 문제 ${problems.length}건${pending ? ` · 대화 지식 후보 ${pending}건 검토 대기(웹 UI 운영 화면)` : ''}${relations ? ` · 관계 후보 ${relations}건 검토 대기(/ops/relations)` : ''}${oldLine}${exposure}\n진단: ${action}`,
   );
@@ -215,7 +222,7 @@ async function main() {
       return void (await reflect());
     case 'redistill': {
       const ids = args.filter((a) => /^\d{8}-[\w-]+$/.test(a));
-      if (flag('--status')) return console.log(redistillTargets());
+      if (flag('--status')) return console.log(JSON.stringify({ ...redistillTargets(), ...redistillStatus() }, null, 2));
       return void (await redistill({ ids, limit: Number(opt('--limit') || config.limits.redistillPerRun || 10) }));
     }
     case 'run': // 전 단계 한 번에
@@ -239,6 +246,7 @@ async function main() {
     case 'retry': {
       const redo = retryRedistill();
       if (redo) log(`재증류 재시도: ${redo}건`);
+      if (resumeRedistill()) log('재증류 멈춤 해제');
       const again = retryFailedApplies();
       if (again) log(`관계 반영 재시도: ${again}건(다음 단계 시작 때)`);
       for (const i of Q.all().filter((i) => i.relations === 'failed')) {

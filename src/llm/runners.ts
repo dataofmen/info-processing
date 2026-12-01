@@ -49,15 +49,12 @@ function run(cmd: string, args: string[], stdin: string | null, timeoutMs = 6 * 
 
 const HEAD = '위 지시를 따르세요. 파일을 만들거나 도구를 쓰지 말고, 설명 없이 JSON 한 개만 출력하세요.';
 
+// --sandbox: 터미널 제한(이중 방어). --mode plan 은 --disable-slash-commands 와 함께면 효과가 없어 CliInvocation이 거절한다(2026-10-07 확인, e5da1d4).
+const agy = (model: string) => (prompt: string) =>
+  run(agyCli.name, new CliInvocation(agyCli, ['--sandbox', '--disable-slash-commands', '--model', model, '-p', `${prompt}\n\n${HEAD}`]).argv, null, config.agy.timeoutMs);
+
 const providers: Record<string, (prompt: string) => Promise<string>> = {
-  // --sandbox: 터미널 제한(이중 방어). --mode plan 은 --disable-slash-commands 와 함께면 효과가 없어 CliInvocation이 거절한다(2026-10-07 확인, e5da1d4).
-  agy: (prompt) =>
-    run(
-      agyCli.name,
-      new CliInvocation(agyCli, ['--sandbox', '--disable-slash-commands', '--model', config.agy.model, '-p', `${prompt}\n\n${HEAD}`]).argv,
-      null,
-      config.agy.timeoutMs,
-    ),
+  agy: (prompt) => agy(config.agy.model)(prompt),
   codex: (prompt) => run('codex', ['exec', '--skip-git-repo-check', '-s', 'read-only', `${prompt}\n\n${HEAD}`], null),
   claude: (prompt) => run('claude', ['-p', '--output-format', 'text', '--disallowedTools', 'Bash,Edit,Write,WebFetch,WebSearch,Task'], `${prompt}\n\n${HEAD}`),
   ollama: async (prompt) => {
@@ -89,7 +86,8 @@ export async function ask<T>(order: string[], prompt: string, validate: (v: any)
   let limited = 0, unavailable = 0, tried = 0;
   let lastErr: Error | null = null;
   for (const name of order) {
-    const fn = providers[name];
+    // `agy:<모델>`은 agy를 다른 모델로 부른다(검수처럼 증류와 다른 모델이 필요할 때)
+    const fn = providers[name] ?? (name.startsWith('agy:') && name.length > 4 ? agy(name.slice(4)) : undefined);
     if (!fn) continue;
     tried++;
     for (let attempt = 0; attempt < 2; attempt++) {

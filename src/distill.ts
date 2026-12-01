@@ -33,6 +33,8 @@ export type Claim = {
   verify_numbers?: boolean;
   /** 제목·본문에 있지만 원문에서 찾지 못한 숫자. 있으면 노트에 '수치 대조 필요'를 단다 */
   loose_numbers?: string[];
+  /** 쓰기 전에 문장마다 원문과 대조한 모델(전수 검수를 거친 노트만) */
+  reviewed?: string;
 };
 
 // ---------------- 원문 읽기 ----------------
