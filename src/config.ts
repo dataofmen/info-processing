@@ -49,9 +49,15 @@ export const config = {
     reflect: list(env.LLM_REFLECT_ORDER, 'claude'),
     /** 관계 제안. 따로 정하지 않으면 증류(reduce)와 같은 순서 */
     relate: list(env.LLM_RELATE_ORDER || env.LLM_REDUCE_ORDER, 'agy,codex,claude'),
+    /** 기존 노트 재증류. 따로 정하지 않으면 증류(reduce)와 같은 순서 */
+    redistill: list(env.LLM_REDISTILL_ORDER || env.LLM_REDUCE_ORDER, 'agy,codex,claude'),
+    /** 노트 검수(D25). 증류한 모델과 다른 모델이 맡도록 순서를 따로 둔다 */
+    audit: list(env.LLM_AUDIT_ORDER, 'codex,agy:gemini-4-neon-medium,claude'),
+    /** 증류 직후의 전수 검수(D25): 모든 노트의 제목·본문 문장을 원문과 대조한다 */
+    review: list(env.LLM_REVIEW_ORDER, 'claude,codex'),
   },
   agy: {
-    model: env.AGY_MODEL || 'gemini-3.8-flash-low',
+    model: env.AGY_MODEL || 'gemini-4-hydrogen-low',
     timeoutMs: Number(env.AGY_TIMEOUT_MS || 90000),
   },
   ollama: {
@@ -64,6 +70,21 @@ export const config = {
     reflectNotesPerRun: 40,
     reweavePerRun: 10,
     rawCharsForLlm: 40000,
+    /** 긴 글을 나눠 증류할 때의 최대 구간 수(구간 하나가 rawCharsForLlm). 넘는 뒷부분은 증류하지 않고 출처 노트에 표시한다 */
+    reduceChunks: 4,
+    /** 일정으로 하루에 재증류할 출처 수. 0이면 일정으로는 돌리지 않는다(명령으로만) */
+    redistillPerRun: Math.max(0, Number(env.REDISTILL_PER_RUN || 0)),
+    /** 재증류 한 번이 잠금을 쥐는 최대 시간(분). 넘으면 남은 출처는 다음 실행으로 미룬다 */
+    redistillMinutes: Math.max(1, Number(env.REDISTILL_MINUTES || 90)),
+    /** 재증류 한 번마다 검수할 출처 수(0이면 검수하지 않는다) */
+    auditPerRun: Math.max(0, Number(env.AUDIT_PER_RUN ?? 3)),
+    /** 증류한 노트를 쓰기 전에 다른 모델에게 문장마다 검수받고, 지적된 문장은 고치거나 지운다(REVIEW_ON_DISTILL=0이면 끔) */
+    reviewOnDistill: env.REVIEW_ON_DISTILL !== '0',
+    /** 이보다 긴 글은 검수 대상으로 고르지 않는다(검수 모델에 원문 전체를 주므로) */
+    auditMaxChars: 60000,
+    /** 검수한 문장 가운데 원문이 뒷받침하지 않는 비율이 이를 넘으면 재증류를 멈춘다(검수 문장이 auditMinSentences개 이상일 때) */
+    auditHaltRate: 0.2,
+    auditMinSentences: 8,
     relatePerRun: 10,
     relateTargets: 120,
   },

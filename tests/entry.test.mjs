@@ -11,12 +11,13 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'entry-test-'));
 const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 
 const ntfyHits = [];
+let ntfyStatus = 200; // 가짜 ntfy가 돌려줄 상태(토큰 거절을 흉내 낸다)
 const ntfy = http.createServer((req, res) => {
   let body = '';
   req.on('data', (d) => (body += d));
   req.on('end', () => {
-    ntfyHits.push({ url: req.url, auth: req.headers.authorization, body });
-    res.end('{}');
+    if (req.url !== '/v1/account') ntfyHits.push({ url: req.url, auth: req.headers.authorization, body });
+    res.writeHead(ntfyStatus).end('{}');
   });
 });
 await new Promise((r) => ntfy.listen(0, '127.0.0.1', r));
@@ -290,6 +291,23 @@ test('upload body is cut off by bytes read, not by Content-Length', async () => 
   assert.equal(ok.status, 200);
   const files = fs.readdirSync(path.join(process.env.STATE_DIR, 'uploads'));
   assert.ok(files.some((f) => /^[0-9a-f-]{36}-small\.pdf$/.test(f)), files.join(','));
+});
+
+test('a rejected ntfy token is visible instead of silently dropping alerts', async () => {
+  const N = await import('../src/notify.ts');
+  assert.deepEqual(await N.checkNtfy(), { ok: true, detail: '토큰 인증됨' });
+  ntfyStatus = 401;
+  try {
+    assert.deepEqual(await N.checkNtfy(), { ok: false, detail: '토큰이 거절됨(401)' });
+    ntfyHits.length = 0;
+    await N.notify('멈춤 알림');
+    assert.equal(ntfyHits.length, 1);
+    assert.deepEqual({ ok: N.lastNotify.ok, detail: N.lastNotify.detail }, { ok: false, detail: '전송 실패(401)' });
+  } finally {
+    ntfyStatus = 200;
+  }
+  await N.notify('다시 됨');
+  assert.equal(N.lastNotify.ok, true);
 });
 
 test('notify posts to the ntfy topic with the access token', async () => {

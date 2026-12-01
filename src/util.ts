@@ -208,6 +208,10 @@ const KEEP_CONVERSATIONS = `:(exclude)${CONVERSATIONS}`;
 export function gitRevert(dir: string, paths = ['notes', 'topics']) {
   // 아직 커밋된 파일이 없는 경로는 checkout이 실패하므로 경로마다 따로 되돌린다
   for (const p of paths) {
+    // 커밋이 실패하면 새 파일이 색인(staged)에만 남는다. checkout은 그것을 지우지 않으므로 먼저 색인에서 내린다
+    try {
+      git(dir, ['reset', '-q', 'HEAD', '--', p, KEEP_CONVERSATIONS]);
+    } catch {}
     try {
       git(dir, ['checkout', '-q', 'HEAD', '--', p, KEEP_CONVERSATIONS]);
     } catch {}

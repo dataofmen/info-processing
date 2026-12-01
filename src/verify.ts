@@ -3,6 +3,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { config, kpath } from './config.ts';
 import { readDoc, walk } from './util.ts';
+import { checkClaimNote } from './distill.ts';
 
 export const LINK_RE = /\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]*))?\]\]/g;
 export const linksOf = (body: string) => [...body.matchAll(LINK_RE)].map((m) => m[1].trim());
@@ -58,6 +59,8 @@ export function verifyAll(opts: { only?: string[] } = {}): string[] {
     if (data.type === 'claim') {
       if (!Array.isArray(data.sources) || !data.sources.length) problems.push(`출처 누락: ${rel}`);
       else for (const s of data.sources) if (!links.includes(s)) problems.push(`출처 링크 누락: ${rel} (${s})`);
+      // 2판 원자 노트: 맥락이 있고, 근거 인용이 실제로 원문에 있어야 한다
+      for (const p of checkClaimNote(data, body)) problems.push(`${p}: ${rel}`);
       for (const key of RELATION_TYPES) {
         if (data[key] === undefined) continue;
         if (!Array.isArray(data[key])) {

@@ -6,7 +6,7 @@ import { CliInvocation, IncompatibleFlagsError, agyCli } from '../src/cli-tool.t
 const FIX = 'fix: use --sandbox instead of --mode plan';
 
 test('agy accepts --sandbox with --disable-slash-commands', () => {
-  const argv = ['--sandbox', '--disable-slash-commands', '--model', 'gemini-3.8-flash-low', '-p', 'prompt'];
+  const argv = ['--sandbox', '--disable-slash-commands', '--model', 'gemini-4-hydrogen-low', '-p', 'prompt'];
   assert.deepEqual(agyCli.args(argv), argv);
   assert.deepEqual(new CliInvocation(agyCli, argv).argv, argv);
 });
