@@ -19,6 +19,12 @@ import { distill, writeReduced } from './process.ts';
 type State = { failed: Record<string, { error: string; at: string }>; started?: boolean; finished?: boolean };
 export const redistillStatePath = () => path.join(config.stateDir, 'redistill.json');
 const readState = (): State => ({ failed: {}, ...readJson<Partial<State>>(redistillStatePath(), {}) });
+/** 상태를 쓰기 직전에 다시 읽어 고친다. 배치가 도는 사이 `retry`가 비운 실패 기록을 옛 값으로 덮어쓰지 않는다 */
+function updateState(change: (s: State) => void) {
+  const s = readState();
+  change(s);
+  writeJson(redistillStatePath(), s);
+}
 
 const sourceFile = (id: string) => kpath('notes', 'sources', `${id}.md`);
 
@@ -35,9 +41,8 @@ export function redistillTargets(): { pending: string[]; failed: string[] } {
 
 /** 실패로 적어 둔 출처를 다시 대상에 넣는다 */
 export function retryRedistill(): number {
-  const state = readState();
-  const n = Object.keys(state.failed).length;
-  if (n) writeJson(redistillStatePath(), { ...state, failed: {}, finished: false });
+  const n = Object.keys(readState().failed).length;
+  if (n) updateState((s) => Object.assign(s, { failed: {}, finished: false }));
   return n;
 }
 
@@ -112,10 +117,16 @@ export function finishRedistill(): { pruned: string[]; failed: number } | null {
   if (!state.started || state.finished) return null;
   const left = redistillTargets();
   if (left.pending.length) return null;
+  // 아직 주제에 엮이지 않은 것이 있으면 기다린다: 새 원자 노트, 그리고 주장이 없어 가볍게로 내려간 출처
   const notes = kpath('notes');
-  if (walk(notes).some((f) => path.dirname(f) === notes && readDoc(f).data.reflected === false)) return null;
+  const waiting = walk(notes).some((f) => {
+    const d = readDoc(f).data;
+    if (d.reflected !== false) return false;
+    return path.dirname(f) === notes ? d.type === 'claim' : d.type === 'source' && d.tier === 'light';
+  });
+  if (waiting) return null;
   const pruned = pruneEmptyTopics();
-  writeJson(redistillStatePath(), { ...state, finished: true });
+  updateState((s) => (s.finished = true));
   return { pruned, failed: left.failed.length };
 }
 
@@ -131,20 +142,27 @@ async function redistillOne(id: string) {
     const d = readDoc(f).data;
     return d.type === 'claim' && Array.isArray(d.sources) && d.sources.length === 1 && String(d.sources[0]) === id;
   });
-  const r = await distill({ ...raw.data, memo }, raw.body, true, config.llm.redistill);
+  // strict: 긴 글의 뒷구간이 실패하면 앞 구간만으로 옛 노트를 바꾸지 않는다
+  const r = await distill({ ...raw.data, memo }, raw.body, true, config.llm.redistill, true);
+  let gone: string[] = [];
   try {
     for (const n of old) fs.rmSync(kpath('notes', `${n}.md`));
     const written = writeReduced({ id, tier: r.value.claims.length ? 'deep' : 'light', memo, raw: String(src.data.raw) }, raw, r.value, r.provider);
     const fresh = new Set(written.map((w) => path.basename(w, '.md')));
-    const gone = old.filter((n: string) => !fresh.has(n));
+    gone = old.filter((n: string) => !fresh.has(n));
     const touched = unlinkRemoved(gone);
     const problems = verifyAll({ only: [...new Set([...written, ...touched])] });
     if (problems.length) throw new Error(`verify 실패: ${problems.slice(0, 3).join(' / ')}`);
     gitCommit(config.knowledgeDir, `redistill(${r.provider}): ${id} -${old.length} +${r.value.claims.length} notes`);
-    dropCandidatesFor(gone);
   } catch (e) {
     gitRevert(config.knowledgeDir);
     throw e;
+  }
+  // 여기부터는 이미 커밋된 뒤다. 후보 정리가 실패해도 재증류는 성공이고, 남은 후보는 승인해도 반영 단계가 걸러 낸다
+  try {
+    dropCandidatesFor(gone);
+  } catch (e: any) {
+    log(`redistill ${id}: 관계 후보 정리 실패(노트는 바뀌었음):`, String(e.message).slice(0, 160));
   }
   return { removed: old.length, added: r.value.claims.length, dropped: r.value.dropped, lint: r.value.lint.length, provider: r.provider };
 }
@@ -152,11 +170,11 @@ async function redistillOne(id: string) {
 /**
  * 재증류를 limit건까지 돌린다. ids를 주면 그 출처만(이미 2판이어도 다시).
  * 사용량 제한이나 시간 한도에 걸리면 멈추고, 남은 것은 다음 실행에서 이어 간다.
+ * 시간 한도는 출처와 출처 사이에서만 본다(시작한 출처는 끝까지 한다).
  */
 export async function runRedistill(opts: { limit?: number; ids?: string[]; minutes?: number } = {}) {
   const targets = opts.ids?.length ? opts.ids.filter((id) => fs.existsSync(sourceFile(id))) : redistillTargets().pending;
   const until = Date.now() + (opts.minutes ?? config.limits.redistillMinutes) * 60_000;
-  const state = readState();
   let done = 0, removed = 0, added = 0;
   for (const id of targets.slice(0, opts.limit ?? targets.length)) {
     if (Date.now() > until) {
@@ -166,24 +184,19 @@ export async function runRedistill(opts: { limit?: number; ids?: string[]; minut
     try {
       const r = await redistillOne(id);
       done++;
-      if (!state.started || state.finished) {
-        Object.assign(state, { started: true, finished: false });
-        writeJson(redistillStatePath(), state);
-      }
       removed += r.removed;
       added += r.added;
-      if (state.failed[id]) {
-        delete state.failed[id];
-        writeJson(redistillStatePath(), state);
-      }
+      updateState((s) => {
+        Object.assign(s, { started: true, finished: false });
+        delete s.failed[id];
+      });
       log(`redistill ${id}: 노트 ${r.removed} → ${r.added} (${r.provider})${r.dropped ? ` · 근거 없는 주장 ${r.dropped}건 버림` : ''}${r.lint ? ` · 형식 주의 ${r.lint}건` : ''}`);
     } catch (e: any) {
       if (e instanceof LimitError) {
         log('redistill: 모든 프로바이더 한도 — 다음 실행으로 미룸');
         break;
       }
-      state.failed[id] = { error: String(e.message).slice(0, 300), at: now() };
-      writeJson(redistillStatePath(), state);
+      updateState((s) => (s.failed[id] = { error: String(e.message).slice(0, 300), at: now() }));
       log(`redistill ${id} 실패(옛 노트 유지):`, String(e.message).slice(0, 200));
     }
   }

@@ -186,6 +186,7 @@ test('a style violation is sent back once; unverifiable evidence is never accept
 
 test('numbers that are not in the raw text are flagged on the note, not silently kept', async () => {
   assert.deepEqual(D.numbersNotInRaw('출력 100개를 읽었고 정확도는 87.5%, 표본은 1,200건이다. 3가지 유형.', '출력 100개를 직접 읽어야 한다. 표본 1200건.'), ['87.5']);
+  assert.deepEqual(D.numbersNotInRaw('표본은 12건이다', '표본 312건, 2012년'), ['12'], 'a number is compared as a whole token, not as a substring');
   const id = enqueue(RAW + pad(1200));
   prompts.length = 0;
   const made = claim({ title: '출력을 250개 읽으면 실패 유형이 드러난다', body: '출력 250개를 직접 읽으면 실패 유형이 드러난다. 그 뒤에 채점기를 만든다.' });
@@ -352,6 +353,33 @@ test('a failed redistill leaves the old notes untouched and is not retried until
   assert.deepEqual(RD.redistillTargets(), { pending: [], failed: [] });
 });
 
+test('redistill does not replace old notes with half of a long text', async () => {
+  const id = '20261103-web-old00004';
+  const keep = config.limits.rawCharsForLlm;
+  config.limits.rawCharsForLlm = 1500;
+  try {
+    put(`raw/2026/11/${id}.raw.md`, stringifyDoc({ id, title: '긴 옛 글', source: `https://example.com/${id}`, platform: 'web' }, `${RAW}\n\n${pad(1300)}${pad(1300)}`));
+    put('notes/긴 글의 옛 주장은 반쪽 결과로 바뀌지 않는다.md', stringifyDoc({ type: 'claim', title: '긴 글의 옛 주장은 반쪽 결과로 바뀌지 않는다', sources: [id], reflected: true }, `# 긴 글의 옛 주장은 반쪽 결과로 바뀌지 않는다\n\n본문.\n\n---\n출처: [[${id}|출처]]`));
+    put(`notes/sources/${id}.md`, stringifyDoc({ type: 'source', id, title: '긴 옛 글', raw: `raw/2026/11/${id}.raw.md`, tier: 'deep', claims: ['긴 글의 옛 주장은 반쪽 결과로 바뀌지 않는다'] }, `# 긴 옛 글\n\n## 원문\n- [[${id}.raw|원문 보기]]`));
+    commit('old fixture 3');
+    const head = git('rev-parse', 'HEAD');
+    // 첫 구간은 성공, 둘째 구간은 형식 오류만 돌려준다
+    replies = [reduced([claim({ title: '앞 구간만 성공한 새 주장' })]), { broken: true }];
+    assert.equal((await RD.runRedistill({ ids: [id] })).done, 0);
+    assert.equal(git('rev-parse', 'HEAD'), head);
+    assert.ok(exists('notes/긴 글의 옛 주장은 반쪽 결과로 바뀌지 않는다.md') && !exists('notes/앞 구간만 성공한 새 주장.md'));
+    assert.equal(sourceOf(id).data.distill, undefined, 'still a target');
+    assert.deepEqual(RD.redistillTargets().failed, [id]);
+    // 다시 시도해 모든 구간이 되면 바뀐다
+    RD.retryRedistill();
+    replies = [reduced([claim({ title: '모든 구간이 끝나야 옛 주장을 바꾼다' })]), { summary: [], claims: [] }];
+    assert.equal((await RD.runRedistill({ ids: [id] })).done, 1);
+    assert.ok(!exists('notes/긴 글의 옛 주장은 반쪽 결과로 바뀌지 않는다.md') && exists('notes/모든 구간이 끝나야 옛 주장을 바꾼다.md'));
+  } finally {
+    config.limits.rawCharsForLlm = keep;
+  }
+});
+
 test('when everything is redistilled and woven back, empty topic maps are removed once', () => {
   assert.equal(RD.finishRedistill(), null, 'new notes are not woven into topics yet');
   assert.ok(exists('topics/비게 될 주제.md'), 'emptied topics are kept until the end so their names can be reused');
@@ -361,6 +389,11 @@ test('when everything is redistilled and woven back, empty topic maps are remove
     put(`notes/${f}`, stringifyDoc({ ...d.data, reflected: true, topics: ['비게 될 주제', TOPIC] }, d.body));
   }
   commit('reflected');
+  const light = fs.readdirSync(path.join(K, 'notes/sources')).map((f) => ({ f, d: readDoc(path.join(K, 'notes/sources', f)) })).filter((x) => x.d.data.tier === 'light' && x.d.data.reflected === false);
+  assert.ok(light.length, 'a source that was demoted to light is still waiting for reflect');
+  assert.equal(RD.finishRedistill(), null, 'light sources must be woven in first too');
+  for (const x of light) put(`notes/sources/${x.f}`, stringifyDoc({ ...x.d.data, reflected: true }, x.d.body));
+  commit('reflected light');
   const end = RD.finishRedistill();
   assert.deepEqual(end.pruned, ['비게 될 주제']);
   assert.ok(!exists('topics/비게 될 주제.md') && exists(`topics/${TOPIC}.md`));

@@ -76,10 +76,15 @@ const redistill = (opts: { limit?: number; ids?: string[] } = {}) =>
   stage('redistill', async () => {
     const r = await runRedistill(opts);
     if (!r.done) return 0;
-    // reflect는 한 번에 reflectNotesPerRun개씩 엮는다. 방금 만든 노트를 다 엮을 때까지(최대 5번)
-    for (let i = 0; i < 5 && (await runReflect()); i++);
-    await wrapUpRedistill();
-    return buildIndex();
+    try {
+      // reflect는 한 번에 reflectNotesPerRun개씩 엮는다. 방금 만든 노트를 다 엮을 때까지(최대 5번)
+      for (let i = 0; i < 5 && (await runReflect()); i++);
+      await wrapUpRedistill();
+    } finally {
+      // 노트는 이미 바뀌어 커밋되었다. reflect가 실패해도 지워진 노트가 검색에 남지 않게 색인은 다시 만든다
+      await buildIndex();
+    }
+    return r.done;
   });
 /** 재증류가 끝났으면(남은 출처 없음 + 새 노트가 모두 주제에 엮임) 빈 주제 지도를 정리하고 알린다 */
 async function wrapUpRedistill() {
@@ -111,8 +116,9 @@ async function health() {
   const pending = listCandidates('pending').length;
   const relations = listRelationCandidates('pending').length;
   const old = redistillTargets();
+  const oldLine = old.pending.length + old.failed.length ? `\n재증류 남은 출처 ${old.pending.length}건${old.failed.length ? ` · 실패 ${old.failed.length}건` : ''}` : '';
   await notify(
-    `📋 일일 상태 ${today}\n수집 ${todays}건 · 대기 ${(c.queued || 0) + (c.captured || 0) + (c.triaged || 0)} · 증류 대기 ${c.reduced || 0} · 보류 ${c.waiting || 0} · 실패 ${c.failed || 0}\n최근 3일 수집 성공률 ${ops.capture_rate}% · 부분 저장 ${ops.partial_rate}% · 원자 노트 ${ops.claims}개\n검증 문제 ${problems.length}건${pending ? ` · 대화 지식 후보 ${pending}건 검토 대기(웹 UI 운영 화면)` : ''}${relations ? ` · 관계 후보 ${relations}건 검토 대기(/ops/relations)` : ''}${old.pending + old.failed ? `\n재증류 남은 출처 ${old.pending}건${old.failed ? ` · 실패 ${old.failed}건` : ''}` : ''}${exposure}\n진단: ${action}`,
+    `📋 일일 상태 ${today}\n수집 ${todays}건 · 대기 ${(c.queued || 0) + (c.captured || 0) + (c.triaged || 0)} · 증류 대기 ${c.reduced || 0} · 보류 ${c.waiting || 0} · 실패 ${c.failed || 0}\n최근 3일 수집 성공률 ${ops.capture_rate}% · 부분 저장 ${ops.partial_rate}% · 원자 노트 ${ops.claims}개\n검증 문제 ${problems.length}건${pending ? ` · 대화 지식 후보 ${pending}건 검토 대기(웹 UI 운영 화면)` : ''}${relations ? ` · 관계 후보 ${relations}건 검토 대기(/ops/relations)` : ''}${oldLine}${exposure}\n진단: ${action}`,
   );
 }
 

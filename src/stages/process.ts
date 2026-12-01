@@ -199,11 +199,16 @@ function validateReduced(deep: boolean, max: number, raw: string, part = false) 
   };
 }
 
+/** 긴 글의 뒷구간 하나에서 더 뽑을 수 있는 주장 수 */
+const CLAIMS_PER_LATER_PART = 3;
+
 /**
- * 원문 하나를 증류한다(파일은 쓰지 않는다). 긴 글은 구간으로 나눠 뒷부분에서도 주장을 뽑는다.
- * 사용량 제한이면 LimitError를 그대로 던진다.
+ * 원문 하나를 증류한다(파일은 쓰지 않는다). 긴 글은 구간으로 나눠 뒷부분에서도 주장을 뽑는다
+ * (첫 구간은 분량에 맞춘 상한, 뒷구간은 구간마다 CLAIMS_PER_LATER_PART개까지).
+ * 사용량 제한이면 LimitError를 그대로 던진다. strict면 뒷구간이 실패해도 앞 구간만으로 끝내지 않고 실패한다
+ * (재증류는 옛 노트를 지우므로 반쪽 결과로 바꾸지 않는다).
  */
-export async function distill(meta: SourceMeta, body: string, deep: boolean, order = config.llm.reduce): Promise<{ value: Reduced; provider: string }> {
+export async function distill(meta: SourceMeta, body: string, deep: boolean, order = config.llm.reduce, strict = false): Promise<{ value: Reduced; provider: string }> {
   const text = forLlm(body);
   const { parts, covered } = splitForLlm(text, config.limits.rawCharsForLlm, deep ? config.limits.reduceChunks : 1);
   const first = await ask(order, reducePrompt(meta, parts[0], deep, maxClaims(mainLength(parts[0]))), validateReduced(deep, maxClaims(mainLength(parts[0])), body));
@@ -212,7 +217,7 @@ export async function distill(meta: SourceMeta, body: string, deep: boolean, ord
   let done = parts[0].length;
   for (let i = 1; i < parts.length; i++) {
     try {
-      const r = await ask(order, partPrompt(meta, parts[i], 3, i + 1, parts.length, value.claims.map((c) => c.title)), validateReduced(true, 3, body, true));
+      const r = await ask(order, partPrompt(meta, parts[i], CLAIMS_PER_LATER_PART, i + 1, parts.length, value.claims.map((c) => c.title)), validateReduced(true, CLAIMS_PER_LATER_PART, body, true));
       for (const c of r.value.claims) if (!value.claims.some((k) => k.title === c.title)) value.claims.push(c);
       value.summary.push(...r.value.summary.slice(0, 1));
       value.dropped += r.value.dropped;
@@ -220,7 +225,7 @@ export async function distill(meta: SourceMeta, body: string, deep: boolean, ord
       if (!providers.includes(r.provider)) providers.push(r.provider);
       done += parts[i].length;
     } catch (e: any) {
-      if (e instanceof LimitError) throw e;
+      if (e instanceof LimitError || strict) throw e;
       log(`reduce 구간 ${i + 1}/${parts.length} 실패 — 앞 구간까지만 씁니다:`, String(e.message).slice(0, 160));
       break;
     }

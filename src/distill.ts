@@ -125,10 +125,10 @@ export function evidenceInRaw(quote: string, raw: string | null): boolean {
  * 단위를 바꿔 쓴 숫자(1.5 million → 150만)도 걸리므로 버리지는 않고 표시만 한다.
  */
 export function numbersNotInRaw(text: string, raw: string): string[] {
-  const digits = (s: string) => s.replace(/(?<=\d),(?=\d)/g, '');
-  const hay = digits(raw);
-  const found = digits(text).match(/\d+(?:\.\d+)?/g) || [];
-  return [...new Set(found.filter((n) => (n.includes('.') || n.length >= 2) && !hay.includes(n)))];
+  // 숫자 토큰끼리 비교한다(12가 312 안에 들어 있다고 통과하지 않게). 1,200과 1200은 같은 숫자다
+  const tokens = (s: string): string[] => s.replace(/(?<=\d),(?=\d)/g, '').match(/\d+(?:\.\d+)?/g) || [];
+  const known = new Set(tokens(raw));
+  return [...new Set(tokens(text).filter((n) => (n.includes('.') || n.length >= 2) && !known.has(n)))];
 }
 
 // ---------------- 문체·형식 규칙 ----------------
