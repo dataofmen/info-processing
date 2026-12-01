@@ -34,8 +34,9 @@ Object.assign(process.env, {
   OLLAMA_URL: `http://127.0.0.1:${ollama.address().port}`,
   LLM_REDUCE_ORDER: 'ollama',
   LLM_REDISTILL_ORDER: 'ollama',
-  LLM_AUDIT_ORDER: 'ollama',
-  LLM_REVIEW_ORDER: 'ollama',
+  // 검수는 증류와 다른 모델이어야 한다. 가짜 서버 하나가 모델 이름만 다른 요청을 모두 받는다
+  LLM_AUDIT_ORDER: 'ollama:auditor',
+  LLM_REVIEW_ORDER: 'ollama:reviewer',
   REVIEW_ON_DISTILL: '0', // 전수 검수는 아래 전용 테스트에서만 켠다
   MCP_TOKEN: '',
   NTFY_TOPIC: '',
@@ -480,7 +481,13 @@ test('redistill stops itself on bad evidence and stays stopped until asked', asy
   const nothing = { ...idle, halted: undefined };
   assert.equal(RD.closeRun(nothing, { skipped: '검수 모델 사용량 제한' }).halted, undefined);
   assert.equal(RD.closeRun(nothing, { skipped: '검수 모델 사용량 제한' }).halted, undefined);
-  assert.match(RD.closeRun(nothing, { skipped: '검수 모델 사용량 제한' }).halted, /검수를 3번 이어서/);
+  assert.match(RD.closeRun(nothing, { skipped: '검수 모델 사용량 제한' }).halted, /재검수를 3번 이어서/);
+  RD.resumeRedistill();
+  // 고른 표본을 다 보지 못한 실행도 '못 함'으로 센다
+  const partial = { selected: 3, sources: 1, sentences: 3, unsupported: 0, unverified: 0, providers: ['ollama:auditor'], examples: [] };
+  RD.closeRun(nothing, partial);
+  RD.closeRun(nothing, partial);
+  assert.match(RD.closeRun(nothing, partial).halted, /표본 3건 중 1건만 검수/);
   RD.resumeRedistill();
 
   // 전체 검증 문제가 늘면 멈춘다
@@ -515,7 +522,7 @@ test('before a note is written another model checks every sentence; flagged ones
     assert.match(prompts[2], /비용이 절반으로 준다는 말은 원문에 없다/, 'the rewrite is told what was wrong');
     assert.deepEqual(sourceOf(id).data.claims, ['실패 유형을 먼저 분류해야 개선 방향이 보인다'], 'a claim whose title stays unsupported is not written');
     const note = readDoc(path.join(K, 'notes/실패 유형을 먼저 분류해야 개선 방향이 보인다.md'));
-    assert.equal(note.data.reviewed, 'ollama');
+    assert.equal(note.data.reviewed, 'ollama:reviewer');
     assert.deepEqual(A.claimSentences(note.body), ['실패 유형을 분류하지 않으면 개선할 방향을 알 수 없다.'], 'a sentence that stays unsupported after one rewrite is cut');
     assert.deepEqual(verifyAll(), []);
 
@@ -537,13 +544,54 @@ test('before a note is written another model checks every sentence; flagged ones
     assert.ok(exists('notes/검수 없이는 바뀌지 않는 옛 주장.md') && !exists('notes/검수를 못 받은 새 주장.md'));
     assert.equal(git('status', '--porcelain'), '');
 
+    // 커밋이 실패해도 새 노트가 색인에 남지 않는다
+    RD.retryRedistill();
+    const hook = path.join(K, '.git/hooks/pre-commit');
+    fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    replies = [reduced([claim({ title: '커밋이 막히면 새 주장은 흔적 없이 사라진다' })]), { notes: [{ note: 1, sentences: [{ n: 1, ...ok }, { n: 2, ...ok }, { n: 3, ...ok }] }] }];
+    assert.equal((await RD.runRedistill({ ids: [old] })).done, 0);
+    fs.rmSync(hook);
+    assert.equal(git('status', '--porcelain'), '', 'nothing staged or left behind');
+    assert.ok(exists('notes/검수 없이는 바뀌지 않는 옛 주장.md') && !exists('notes/커밋이 막히면 새 주장은 흔적 없이 사라진다.md'));
+
+    // 증류한 모델밖에 없으면 검수한 것으로 치지 않는다
+    const keepOrder = config.llm.review;
+    config.llm.review = ['ollama'];
+    try {
+      const alone = enqueue(RAW + pad(1200));
+      prompts.length = 0;
+      replies = [reduced([claim({ title: '검수할 다른 모델이 없으면 검수 표시도 없다' })])];
+      assert.equal(await runProcess(), 1);
+      assert.equal(prompts.length, 1, 'the writer is not asked to check its own note');
+      assert.equal(readDoc(path.join(K, 'notes/검수할 다른 모델이 없으면 검수 표시도 없다.md')).data.reviewed, undefined);
+      assert.deepEqual(sourceOf(alone).data.claims, ['검수할 다른 모델이 없으면 검수 표시도 없다']);
+    } finally {
+      config.llm.review = keepOrder;
+    }
+
+    // 검수자가 든 구절이 원문에 없으면 뒷받침으로 치지 않고 고칠 대상으로 본다
+    const loose = enqueue(RAW + pad(1200));
+    prompts.length = 0;
+    const fake = { supported: true, quote: '검수자가 지어낸 근거 구절이다' };
+    replies = [
+      reduced([claim({ title: '확인되지 않은 뒷받침은 뒷받침이 아니다', body: '실패 유형을 분류하지 않으면 개선할 방향을 알 수 없다. 늘었다.' })]),
+      { notes: [{ note: 1, sentences: [{ n: 1, ...ok }, { n: 2, ...ok }, { n: 3, ...fake }] }] },
+      { claims: [{ note: 1, title: '확인되지 않은 뒷받침은 뒷받침이 아니다', body: '실패 유형을 분류하지 않으면 개선할 방향을 알 수 없다. 늘었다.' }] },
+      { notes: [{ note: 1, sentences: [{ n: 1, ...ok }, { n: 2, ...ok }, { n: 3, ...fake }] }] },
+    ];
+    assert.equal(await runProcess(), 1);
+    assert.ok(prompts[1].includes('3. 늘었다.'), 'a short sentence is still judged');
+    assert.match(prompts[2], /근거로 든 구절이 원문에 없다/);
+    assert.deepEqual(A.claimSentences(readDoc(path.join(K, 'notes/확인되지 않은 뒷받침은 뒷받침이 아니다.md')).body), ['실패 유형을 분류하지 않으면 개선할 방향을 알 수 없다.']);
+    assert.deepEqual(sourceOf(loose).data.claims, ['확인되지 않은 뒷받침은 뒷받침이 아니다']);
+
     // 검수를 통과하면 바뀌고, 실행 기록에 검수 수치가 남는다
     RD.retryRedistill();
     replies = [reduced([claim({ title: '검수를 통과한 새 주장이 옛 주장을 대신한다' })]), { notes: [{ note: 1, sentences: [{ n: 1, ...ok }, { n: 2, ...ok }, { n: 3, ...ok }] }] }];
     const done = await RD.runRedistill({ ids: [old] });
     assert.deepEqual(done.review, { sentences: 3, flagged: 0, fixed: 0, cut_sentences: 0, cut_claims: 0 });
     assert.match(RD.closeRun(done).line, /전수 검수 문장 3개 중 지적 0개/);
-    assert.equal(readDoc(path.join(K, 'notes/검수를 통과한 새 주장이 옛 주장을 대신한다.md')).data.reviewed, 'ollama');
+    assert.equal(readDoc(path.join(K, 'notes/검수를 통과한 새 주장이 옛 주장을 대신한다.md')).data.reviewed, 'ollama:reviewer');
   } finally {
     config.limits.reviewOnDistill = false;
   }

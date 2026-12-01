@@ -297,12 +297,14 @@ export async function reviewClaims(meta: SourceMeta, body: string, claims: Claim
       return mine;
     });
   };
-  const bad = (rows: typeof first.rows) => rows.filter((r) => r.verdict === 'unsupported');
+  // 뒷받침이 확인된 문장만 남긴다: 원문 밖(unsupported)도, 검수자가 든 구절이 원문에 없는 것(unverified)도 고칠 대상이다
+  const bad = (rows: typeof first.rows) => rows.filter((r) => r.verdict !== 'supported');
+  // 검수가 끝까지 성공했을 때만 표시가 남도록, 받은 주장은 고치지 않고 사본에 적는다
+  const stamp = (c: Claim, by: string): Claim => ({ ...c, reviewed: by });
   const firstRows = perClaim(first.rows, claims);
   const flagged = claims.map((claim, i) => ({ n: i + 1, claim, issues: bad(firstRows[i]).map(({ sentence, reason }) => ({ sentence, reason })) })).filter((f) => f.issues.length);
   stats.flagged = flagged.reduce((a, f) => a + f.issues.length, 0);
-  for (const c of claims) c.reviewed = first.provider;
-  if (!flagged.length) return { claims, stats };
+  if (!flagged.length) return { claims: claims.map((c) => stamp(c, first.provider)), stats };
 
   // 한 번 고쳐 쓰게 한다
   const fix = await ask(order, fixPrompt(meta, text, flagged), (v) => {
@@ -315,14 +317,14 @@ export async function reviewClaims(meta: SourceMeta, body: string, claims: Claim
     });
   });
   const revised: { n: number; claim: Claim }[] = [];
-  const out = [...claims];
+  const out = claims.map((c) => stamp(c, first.provider));
   flagged.forEach((f, i) => {
     const next = fix.value[i];
     if (!next) {
-      out[f.n - 1] = { ...f.claim, body: '' };
+      out[f.n - 1] = { ...out[f.n - 1], body: '' };
       return;
     }
-    out[f.n - 1] = { ...f.claim, title: next.title, body: next.body };
+    out[f.n - 1] = { ...out[f.n - 1], title: next.title, body: next.body };
     revised.push({ n: f.n, claim: out[f.n - 1] });
   });
 
@@ -332,11 +334,11 @@ export async function reviewClaims(meta: SourceMeta, body: string, claims: Claim
     const rows = perClaim(again.rows, revised.map((r) => r.claim));
     revised.forEach((r, i) => {
       const [title, ...sentences] = rows[i];
-      const keep = sentences.filter((s) => s.verdict !== 'unsupported').map((s) => s.sentence);
+      const keep = sentences.filter((s) => s.verdict === 'supported').map((s) => s.sentence);
       stats.cut_sentences += sentences.length - keep.length;
-      const still = sentences.length - keep.length + (title.verdict === 'unsupported' ? 1 : 0);
+      const still = sentences.length - keep.length + (title.verdict !== 'supported' ? 1 : 0);
       stats.fixed += Math.max(0, flagged.find((f) => f.n === r.n)!.issues.length - still);
-      out[r.n - 1] = { ...r.claim, body: title.verdict === 'unsupported' ? '' : keep.join(' '), reviewed: again.provider };
+      out[r.n - 1] = { ...r.claim, body: title.verdict !== 'supported' ? '' : keep.join(' '), reviewed: again.provider };
     });
   }
   const kept = out.filter((c) => c.body.trim());

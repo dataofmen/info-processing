@@ -7,7 +7,7 @@
  */
 import fs from 'node:fs';
 import { config, kpath } from './config.ts';
-import { LimitError, ask } from './llm/runners.ts';
+import { LimitError, UnavailableError, ask, providerId } from './llm/runners.ts';
 import { log, readDoc } from './util.ts';
 import { evidenceInRaw, forLlm } from './distill.ts';
 
@@ -21,7 +21,7 @@ export type SourceAudit = {
   /** 검수자는 "있다"고 했지만 든 구절이 원문에 없는 문장(판정을 확인하지 못함) */
   unverified: number;
 };
-export type AuditSummary = { sources: number; sentences: number; unsupported: number; unverified: number; providers: string[]; examples: SourceAudit['unsupported'] } | { skipped: string };
+export type AuditSummary = { /** 고른 출처 수. sources가 이보다 적으면 중간에 끊긴 표본이다 */ selected: number; sources: number; sentences: number; unsupported: number; unverified: number; providers: string[]; examples: SourceAudit['unsupported'] } | { skipped: string };
 
 /** 글을 문장으로 나눈다 */
 export const splitSentences = (text: string): string[] =>
@@ -29,7 +29,8 @@ export const splitSentences = (text: string): string[] =>
     .replace(/\s+/g, ' ')
     .split(/(?<=[.!?])\s+/)
     .map((s) => s.trim())
-    .filter((s) => s.length > 5);
+    // 짧아도 문장이면 검수한다("늘었다."). 번호·기호만 남은 조각은 뺀다
+    .filter((s) => /[가-힣A-Za-z]/.test(s));
 
 /** 노트 본문에서 주장 문단만(제목·경고·`## ` 아래는 뺀다) 문장으로 나눈다 */
 export function claimSentences(body: string): string[] {
@@ -67,8 +68,11 @@ type Judged = { note: string; sentence: string; verdict: Verdict; reason: string
  * 증류한 모델에게 자기 글을 검수시키지 않는다(다른 모델이 없을 때만 예외).
  */
 export async function judgeNotes(title: string, raw: string, notes: { name: string; sentences: string[] }[], made: string[] = [], order = config.llm.audit): Promise<{ provider: string; rows: Judged[] }> {
-  const others = order.filter((p) => !made.includes(p));
-  const r = await ask(others.length ? others : order, prompt(title, forLlm(raw), notes), (v) => {
+  // 이름이 아니라 실제 모델로 비교한다. 쓴 모델에게 자기 글을 검수시키지 않고, 다른 모델이 없으면 검수하지 못한 것으로 한다
+  const wrote = new Set(made.filter(Boolean).map(providerId));
+  const others = order.filter((p) => !wrote.has(providerId(p)));
+  if (!others.length) throw new UnavailableError(`쓴 모델(${[...wrote].join(', ')})과 다른 검수 모델이 없음`);
+  const r = await ask(others, prompt(title, forLlm(raw), notes), (v) => {
     if (!Array.isArray(v.notes)) throw new Error('notes 누락');
     const out: Judged[] = [];
     notes.forEach((n, i) => {
@@ -77,7 +81,8 @@ export async function judgeNotes(title: string, raw: string, notes: { name: stri
         const s = (Array.isArray(got?.sentences) ? got.sentences : []).find((x: any) => Number(x?.n) === j + 1);
         if (!s || typeof s.supported !== 'boolean') throw new Error(`판정 누락: 노트 ${i + 1}의 문장 ${j + 1}`);
         const verdict: Verdict = !s.supported ? 'unsupported' : evidenceInRaw(String(s.quote || ''), raw) ? 'supported' : 'unverified';
-        out.push({ note: n.name, sentence, verdict, reason: String(s.reason || '').replace(/\s+/g, ' ').slice(0, 200) });
+        const reason = String(s.reason || '').replace(/\s+/g, ' ').slice(0, 200);
+        out.push({ note: n.name, sentence, verdict, reason: verdict === 'unverified' ? '검수자가 근거로 든 구절이 원문에 없다(뒷받침을 확인하지 못함)' : reason });
       });
     });
     return out;
@@ -131,9 +136,10 @@ export async function auditBatch(ids: string[], n = config.limits.auditPerRun): 
     return Array.isArray(d.claims) && d.claims.length && fs.existsSync(rawFile) && forLlm(readDoc(rawFile).body).length <= config.limits.auditMaxChars;
   });
   if (!fit.length || n <= 0) return { skipped: '검수할 출처 없음' };
+  const picked = spread(fit, n);
   const done: SourceAudit[] = [];
   let why = '';
-  for (const id of spread(fit, n)) {
+  for (const id of picked) {
     try {
       const a = await auditSource(id);
       if (a) done.push(a);
@@ -145,6 +151,7 @@ export async function auditBatch(ids: string[], n = config.limits.auditPerRun): 
   }
   if (!done.length) return { skipped: why || '검수 결과 없음' };
   return {
+    selected: picked.length,
     sources: done.length,
     sentences: done.reduce((a, x) => a + x.sentences, 0),
     unsupported: done.reduce((a, x) => a + x.unsupported.length, 0),

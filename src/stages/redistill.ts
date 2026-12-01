@@ -250,10 +250,15 @@ export async function runRedistill(opts: { limit?: number; ids?: string[]; minut
       lint += r.lint;
       loose += r.loose;
       if (r.review) for (const k of Object.keys(review) as (keyof typeof review)[]) review[k] += r.review[k];
-      updateState((s) => {
-        Object.assign(s, { started: true, finished: false });
-        delete s.failed[id];
-      });
+      // 노트는 이미 커밋되었다. 상태 기록이 실패해도 이 출처를 실패로 세지 않는다
+      try {
+        updateState((s) => {
+          Object.assign(s, { started: true, finished: false });
+          delete s.failed[id];
+        });
+      } catch (e: any) {
+        log(`redistill ${id}: 상태 기록 실패(노트는 바뀌었음):`, String(e.message).slice(0, 160));
+      }
       log(`redistill ${id}: 노트 ${r.removed} → ${r.added} (${r.provider})${r.dropped ? ` · 근거 없는 주장 ${r.dropped}건 버림` : ''}${r.lint ? ` · 형식 주의 ${r.lint}건` : ''}`);
     } catch (e: any) {
       if (e instanceof LimitError) {
@@ -285,11 +290,12 @@ export function closeRun(r: Awaited<ReturnType<typeof runRedistill>>, audit?: Au
   const after = r.done ? verifyAll().length : r.verifyBefore;
   let halted = r.halted;
   if (!halted && after > r.verifyBefore) halted = `전체 검증 문제가 ${r.verifyBefore}건에서 ${after}건으로 늘어남`;
-  let skips = 0;
-  if (audit && 'skipped' in audit) skips = (readState().auditSkips || 0) + 1;
+  // 검수를 아예 못 했거나 고른 표본을 다 보지 못했으면 '검수 못 함'으로 센다(반쪽 표본이 이어져도 안전장치가 풀리지 않게)
+  const short = audit && ('skipped' in audit ? audit.skipped : audit.sources < audit.selected ? `표본 ${audit.selected}건 중 ${audit.sources}건만 검수` : '');
+  const skips = short ? (readState().auditSkips || 0) + 1 : 0;
   if (audit && !('skipped' in audit) && audit.sentences >= config.limits.auditMinSentences && audit.unsupported / audit.sentences > config.limits.auditHaltRate)
     halted ||= `검수한 문장 ${audit.sentences}개 중 ${audit.unsupported}개를 원문이 뒷받침하지 않음`;
-  if (!halted && skips >= 3) halted = `검수를 ${skips}번 이어서 하지 못함(${(audit as { skipped: string }).skipped})`;
+  if (!halted && skips >= 3) halted = `표본 재검수를 ${skips}번 이어서 다 하지 못함(${short})`;
   const run: Run = { at: now(), done: r.done, failed: r.failedNow, removed: r.removed, added: r.added, dropped: r.dropped, lint: r.lint, loose: r.loose, verify: [r.verifyBefore, after], review: r.review.sentences ? r.review : undefined, audit, halted };
   updateState((s) => {
     s.runs = [...(s.runs || []), run].slice(-30);
@@ -297,7 +303,7 @@ export function closeRun(r: Awaited<ReturnType<typeof runRedistill>>, audit?: Au
     if (halted) s.halted = { reason: halted, at: run.at };
   });
   const reviewLine = r.review.sentences ? ` · 전수 검수 문장 ${r.review.sentences}개 중 지적 ${r.review.flagged}개(고침 ${r.review.fixed}, 문장 삭제 ${r.review.cut_sentences}, 주장 제외 ${r.review.cut_claims})` : '';
-  const auditLine = !audit ? '' : 'skipped' in audit ? ` · 표본 재검수 못 함(${audit.skipped})` : ` · 표본 재검수 ${audit.sources}건: 문장 ${audit.sentences}개 중 원문 밖 ${audit.unsupported}개${audit.unverified ? `, 확인 못 함 ${audit.unverified}개` : ''}(${audit.providers.join(',')})`;
+  const auditLine = !audit ? '' : 'skipped' in audit ? ` · 표본 재검수 못 함(${audit.skipped})` : ` · 표본 재검수 ${audit.sources}건: 문장 ${audit.sentences}개 중 원문 밖 ${audit.unsupported}개${audit.unverified ? `, 확인 못 함 ${audit.unverified}개` : ''}(${audit.providers.join(',')}${audit.sources < audit.selected ? `, 고른 ${audit.selected}건 중 일부만` : ''})`;
   const line = `♻️ 재증류 ${r.done}건: 노트 ${r.removed} → ${r.added}${r.failedNow ? ` · 실패 ${r.failedNow}건` : ''}${r.dropped ? ` · 근거 없는 주장 ${r.dropped}건 버림` : ''}${r.loose ? ` · 수치 대조 필요 ${r.loose}개` : ''} · 검증 문제 ${after}건${reviewLine}${auditLine} · 남은 출처 ${r.pending}건${halted ? `\n⛔ 멈춤: ${halted}. 확인한 뒤 retry로 다시 돌립니다.` : ''}`;
   return { line, halted };
 }

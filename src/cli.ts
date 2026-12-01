@@ -82,7 +82,8 @@ const redistill = (opts: { limit?: number; ids?: string[] } = {}) =>
       if (r.done) for (let i = 0; i < 5 && (await runReflect()); i++);
     } finally {
       // 사람이 확인하지 않아도 되게, 실행마다 증거를 남기고 증거가 나쁘면 스스로 멈춘다(D25)
-      const audit = r.done ? await auditBatch(r.ids).catch((e) => ({ skipped: `검수 오류: ${String(e.message).slice(0, 120)}` })) : undefined;
+      // AUDIT_PER_RUN=0이면 표본 재검수를 끈 것이다. '검수 못 함'으로 세지 않는다
+      const audit = r.done && config.limits.auditPerRun > 0 ? await auditBatch(r.ids).catch((e) => ({ skipped: `검수 오류: ${String(e.message).slice(0, 120)}` })) : undefined;
       const end = closeRun(r, audit);
       log(end.line);
       await notify(end.line);

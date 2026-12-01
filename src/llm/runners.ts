@@ -53,20 +53,37 @@ const HEAD = '위 지시를 따르세요. 파일을 만들거나 도구를 쓰�
 const agy = (model: string) => (prompt: string) =>
   run(agyCli.name, new CliInvocation(agyCli, ['--sandbox', '--disable-slash-commands', '--model', model, '-p', `${prompt}\n\n${HEAD}`]).argv, null, config.agy.timeoutMs);
 
+const ollama = (model: string) => async (prompt: string) => {
+  const r = await fetch(`${config.ollama.url}/api/chat`, {
+    method: 'POST',
+    body: JSON.stringify({ model, stream: false, format: 'json', think: false, messages: [{ role: 'user', content: `${prompt}\n\n${HEAD}` }] }),
+  });
+  if (r.status === 404) throw new UnavailableError(`ollama: 모델 ${model} 없음 (ollama pull ${model})`);
+  if (!r.ok) throw new Error(`ollama ${r.status}`);
+  return ((await r.json()) as any).message.content;
+};
+
+/**
+ * 프로바이더 이름이 실제로 부르는 모델. `agy`와 `agy:<지금 설정된 모델>`은 같은 모델이다.
+ * 검수가 "증류한 모델과 다른 모델"인지 가릴 때 이름이 아니라 이것으로 비교한다.
+ */
+export const providerId = (name: string) => (name === 'agy' ? `agy:${config.agy.model}` : name === 'ollama' ? `ollama:${config.ollama.chatModel}` : name);
+
 const providers: Record<string, (prompt: string) => Promise<string>> = {
   agy: (prompt) => agy(config.agy.model)(prompt),
   codex: (prompt) => run('codex', ['exec', '--skip-git-repo-check', '-s', 'read-only', `${prompt}\n\n${HEAD}`], null),
   claude: (prompt) => run('claude', ['-p', '--output-format', 'text', '--disallowedTools', 'Bash,Edit,Write,WebFetch,WebSearch,Task'], `${prompt}\n\n${HEAD}`),
-  ollama: async (prompt) => {
-    const r = await fetch(`${config.ollama.url}/api/chat`, {
-      method: 'POST',
-      body: JSON.stringify({ model: config.ollama.chatModel, stream: false, format: 'json', think: false, messages: [{ role: 'user', content: `${prompt}\n\n${HEAD}` }] }),
-    });
-    if (r.status === 404) throw new UnavailableError(`ollama: 모델 ${config.ollama.chatModel} 없음 (ollama pull ${config.ollama.chatModel})`);
-    if (!r.ok) throw new Error(`ollama ${r.status}`);
-    return ((await r.json()) as any).message.content;
-  },
+  ollama: (prompt) => ollama(config.ollama.chatModel)(prompt),
 };
+
+/** `agy:<모델>`·`ollama:<모델>`은 같은 도구를 다른 모델로 부른다(검수처럼 증류와 다른 모델이 필요할 때) */
+function provider(name: string) {
+  if (providers[name]) return providers[name];
+  const [tool, ...rest] = name.split(':');
+  const model = rest.join(':');
+  if (!model) return undefined;
+  return tool === 'agy' ? agy(model) : tool === 'ollama' ? ollama(model) : undefined;
+}
 
 export function parseJson(text: string): any {
   const s = text.replace(/```(?:json)?/g, '');
@@ -86,8 +103,7 @@ export async function ask<T>(order: string[], prompt: string, validate: (v: any)
   let limited = 0, unavailable = 0, tried = 0;
   let lastErr: Error | null = null;
   for (const name of order) {
-    // `agy:<모델>`은 agy를 다른 모델로 부른다(검수처럼 증류와 다른 모델이 필요할 때)
-    const fn = providers[name] ?? (name.startsWith('agy:') && name.length > 4 ? agy(name.slice(4)) : undefined);
+    const fn = provider(name);
     if (!fn) continue;
     tried++;
     for (let attempt = 0; attempt < 2; attempt++) {
