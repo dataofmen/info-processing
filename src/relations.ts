@@ -13,8 +13,9 @@ import { randomUUID } from 'node:crypto';
 import { config, kpath } from './config.ts';
 import { ensureDir, gitCommit, log, now, readDoc, readJson, stringifyDoc, withLock, writeFile, writeJson } from './util.ts';
 import { RELATION_TYPES, relationTarget, verifyAll } from './verify.ts';
+import { rawBody } from './distill.ts';
 
-export { RELATION_TYPES };
+export { RELATION_TYPES, rawBody };
 export type RelationType = (typeof RELATION_TYPES)[number];
 export const RELATION_LABEL: Record<RelationType, string> = { upstream: '선행(인과·순서)', symmetry_pair: '대칭 쌍(대립·보완)', contradicts: '반론' };
 const isType = (v: unknown): v is RelationType => RELATION_TYPES.includes(v as RelationType);
@@ -78,17 +79,6 @@ function readClaim(name: string) {
   return d.data.type === 'claim' ? d : null;
 }
 export const isClaim = (name: string) => !!readClaim(name);
-
-/** 출처 id의 원문 본문. 없으면 null */
-export function rawBody(sourceId: string): string | null {
-  if (!/^[\w.-]+$/.test(sourceId)) return null;
-  const note = kpath('notes', 'sources', `${sourceId}.md`);
-  if (!fs.existsSync(note)) return null;
-  const rel = String(readDoc(note).data.raw || '');
-  const file = path.resolve(config.knowledgeDir, rel);
-  if (!rel.startsWith('raw/') || !file.startsWith(path.join(config.knowledgeDir, 'raw') + path.sep) || !fs.existsSync(file)) return null;
-  return readDoc(file).body;
-}
 
 /**
  * 대조용 정규화: 줄바꿈·띄어쓰기·강조 기호·따옴표 모양·PDF 쪽 표시(<!-- p.N -->) 차이는 무시한다.
@@ -186,6 +176,19 @@ export function reviewRelation(id: string, decision: 'approve' | 'reject', opts:
   Object.assign(c, { status: 'approved', reviewed_at: now(), quote, quote_check: 'found' });
   writeJson(location(id), c);
   return { id, status: c.status };
+}
+
+/** 재증류로 사라진 claim에 걸린 대기 후보를 닫는다(반영된 관계는 노트 쪽에서 이미 정리된다) */
+export function dropCandidatesFor(names: string[]): number {
+  if (!names.length) return 0;
+  const gone = new Set(names);
+  let n = 0;
+  for (const c of all()) {
+    if (c.applied_at || c.status === 'rejected' || !(gone.has(c.from) || gone.has(c.to))) continue;
+    writeJson(location(c.id), { ...c, status: 'rejected', reviewed_at: now(), apply_error: 'claim이 재증류로 사라짐' });
+    n++;
+  }
+  return n;
 }
 
 // ---------------- 반영(파이프라인) ----------------

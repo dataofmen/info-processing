@@ -1,0 +1,369 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+// 원자 노트 2판(D24): 맥락·근거·한계를 갖춘 노트, 근거 구절은 코드가 원문과 대조, 옛 노트는 원문에서 다시 증류
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'distill-test-'));
+
+// 가짜 Ollama: 정해 둔 응답을 차례로 돌려주고(없으면 마지막 것을 되풀이) 받은 프롬프트를 모은다
+let replies = [];
+const prompts = [];
+const ollama = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (d) => (body += d));
+  req.on('end', () => {
+    if (req.url !== '/api/chat') return res.writeHead(404).end('{}');
+    prompts.push(JSON.parse(body).messages[0].content);
+    const reply = replies.length > 1 ? replies.shift() : replies[0];
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ message: { content: JSON.stringify(reply) } }));
+  });
+});
+await new Promise((r) => ollama.listen(0, '127.0.0.1', r));
+test.after(() => ollama.close());
+
+Object.assign(process.env, {
+  STATE_DIR: path.join(root, 'state'),
+  KNOWLEDGE_DIR: path.join(root, 'knowledge'),
+  ASSETS_DIR: path.join(root, 'assets'),
+  INDEX_DB: path.join(root, 'index.db'),
+  OLLAMA_URL: `http://127.0.0.1:${ollama.address().port}`,
+  LLM_REDUCE_ORDER: 'ollama',
+  LLM_REDISTILL_ORDER: 'ollama',
+  MCP_TOKEN: '',
+  NTFY_TOPIC: '',
+});
+
+const { config } = await import('../src/config.ts');
+const { initKnowledge } = await import('../src/init.ts');
+const { stringifyDoc, readDoc } = await import('../src/util.ts');
+const { verifyAll } = await import('../src/verify.ts');
+const Q = await import('../src/queue.ts');
+const D = await import('../src/distill.ts');
+const R = await import('../src/relations.ts');
+const { runProcess } = await import('../src/stages/process.ts');
+const RD = await import('../src/stages/redistill.ts');
+
+const K = config.knowledgeDir;
+const git = (...a) => execFileSync('git', ['-c', 'core.quotepath=false', ...a], { cwd: K, encoding: 'utf8' }).trim();
+const put = (rel, s) => {
+  fs.mkdirSync(path.dirname(path.join(K, rel)), { recursive: true });
+  fs.writeFileSync(path.join(K, rel), s);
+};
+const read = (rel) => fs.readFileSync(path.join(K, rel), 'utf8');
+const exists = (rel) => fs.existsSync(path.join(K, rel));
+const commit = (m) => {
+  git('add', '-A');
+  git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', m);
+};
+
+initKnowledge();
+
+const RAW = `# 평가는 실패 읽기에서 시작한다
+
+자동 채점기를 만들기 전에 출력 100개를 직접 읽어야 한다. 실패 유형을 분류하지 않으면
+개선할 방향을 알 수 없다. 우리 팀은 [정답률](https://example.com/acc)만 보다가 **회귀**를 석 달 동안 놓쳤다.
+
+<!-- p.2 -->
+목록의 1\\. 첫 항목은 형식 오류였다. 원문에는 [[지식 노트]]라는 표기도 있다.`;
+
+/** 형식을 지킨 주장 하나 */
+const claim = (over = {}) => ({
+  title: '실패 유형 분류가 자동 채점보다 먼저다',
+  body: '출력을 직접 읽고 실패를 분류해야 무엇을 고칠지 정할 수 있다. 분류 없이 만든 채점기는 엉뚱한 것을 잰다.',
+  context: 'LLM 제품 팀의 평가 담당자가 자기 팀의 회귀 사고를 돌아보며 쓴 글이다.',
+  evidence: '경험',
+  quotes: [{ text: '실패 유형을 분류하지 않으면 개선할 방향을 알 수 없다' }],
+  limits: ['출력 100개를 읽을 수 있는 규모일 때의 이야기다(추정)'],
+  question: '실패 유형이 계속 바뀌는 제품에서는 분류를 얼마나 자주 다시 해야 하는가?',
+  ...over,
+});
+const reduced = (claims, over = {}) => ({ summary: ['요약 한 줄'], why_saved: '평가 방법', quotes: [{ text: '출력 100개를 직접 읽어야 한다' }, { text: '원문에 없는 대표 인용' }], tags: ['LLM 평가'], claims, ...over });
+
+let seq = 0;
+/** 원문 하나를 커밋하고 대기열에 올린다 */
+function enqueue(body = RAW, over = {}) {
+  const id = `20261201-web-${String(++seq).padStart(8, '0')}`;
+  put(`raw/2026/12/${id}.raw.md`, stringifyDoc({ id, title: `글 ${seq}`, source: `https://example.com/${id}`, platform: 'web', word_count: 300 }, body));
+  commit(`raw ${id}`);
+  Q.save({ id, url: `https://example.com/${id}`, platform: 'web', status: 'triaged', tier: 'deep', origin: 'cli', attempts: 0, raw: `raw/2026/12/${id}.raw.md`, created_at: '2026-12-01T01:00:00.000Z', updated_at: '', ...over });
+  return id;
+}
+const sourceOf = (id) => readDoc(path.join(K, `notes/sources/${id}.md`));
+const pad = (n) => `${'가나다라마바사 아자차카타파하. '.repeat(Math.ceil(n / 17))}\n\n`;
+
+test('a quote counts only when its words are in the raw text', () => {
+  assert.ok(D.evidenceInRaw('실패 유형을 분류하지 않으면 개선할 방향을 알 수 없다', RAW), 'across a line wrap');
+  assert.ok(D.evidenceInRaw('우리 팀은 정답률만 보다가 회귀를 석 달 동안 놓쳤다', RAW), 'markdown link and emphasis are ignored');
+  assert.ok(D.evidenceInRaw('목록의 1. 첫 항목은 형식 오류였다', RAW), 'markdown escapes are ignored');
+  assert.ok(D.evidenceInRaw('원문에는 [[지식 노트]]라는 표기도 있다', RAW), 'wikilink brackets are compared as text');
+  assert.ok(D.evidenceInRaw('출력 100개를 직접 읽어야 한다 … 회귀를 석 달 동안 놓쳤다', RAW), 'an ellipsis joins two real passages');
+  assert.ok(!D.evidenceInRaw('출력 100개를 직접 읽어야 한다 … 채점기는 나중에 만든다', RAW), 'every piece must be real');
+  assert.ok(!D.evidenceInRaw('실패 유형을 나누지 않으면 개선 방향을 모른다', RAW), 'a paraphrase is not a quote');
+  assert.ok(!D.evidenceInRaw('회귀', RAW), 'too short to be evidence');
+  assert.ok(!D.evidenceInRaw('실패 유형을 분류하지 않으면', null));
+});
+
+test('note count follows the amount of text, and comments do not count', () => {
+  assert.deepEqual([600, 2000, 5000, 9000, 30000].map(D.maxClaims), [1, 2, 3, 4, 5]);
+  const post = `${'본문 '.repeat(100)}\n---\n## Comments\n${'댓글 '.repeat(2000)}`;
+  assert.ok(D.mainLength(post) < 400);
+  assert.equal(D.maxClaims(D.mainLength(post)), 1);
+});
+
+test('text for the model drops non-prose blobs and long text is cut at paragraph breaks', () => {
+  const cleaned = D.forLlm('앞 문단.\n<svg viewBox="0 0 1 1"><text>그림 글자</text></svg>\n뒤 문단.');
+  assert.ok(!cleaned.includes('svg') && cleaned.includes('앞 문단.') && cleaned.includes('뒤 문단.'));
+  const text = [pad(500), pad(500), pad(500), pad(500)].join('');
+  const { parts, covered } = D.splitForLlm(text, 900, 2);
+  assert.equal(parts.length, 2);
+  assert.equal(parts.join(''), text.slice(0, covered), 'parts are contiguous');
+  assert.ok(covered < text.length, 'the rest is reported as not covered');
+  assert.ok(parts[0].length <= 900 && !parts[0].endsWith('가'), 'cut on a boundary, not mid-sentence');
+  assert.deepEqual(D.splitForLlm('짧은 글', 900, 4), { parts: ['짧은 글'], covered: 4 });
+});
+
+test('style rules: the claim body stands alone and is written in plain form', () => {
+  assert.deepEqual(D.lintClaim(D.normalizeClaim(claim())), []);
+  assert.match(D.lintClaim(D.normalizeClaim(claim({ body: '작성자는 출력을 직접 읽으라고 한다. 원문은 그 이유를 든다.' }))).join(), /글·작성자/);
+  assert.match(D.lintClaim(D.normalizeClaim(claim({ body: '출력을 직접 읽어야 합니다. 그래야 고칠 곳이 보입니다.' }))).join(), /평서체/);
+  assert.match(D.lintClaim(D.normalizeClaim(claim({ context: '' }))).join(), /context/);
+  assert.match(D.lintClaim(D.normalizeClaim(claim({ title: '평가' }))).join(), /title/);
+  assert.equal(D.normalizeClaim({ title: '제목만 있다' }), null);
+});
+
+test('distilling writes a note with context, verified evidence, limits and a question', async () => {
+  const id = enqueue(RAW + pad(1200));
+  prompts.length = 0;
+  replies = [reduced([claim(), claim({ title: '원문에 없는 구절만 가진 주장은 노트가 되지 않는다', quotes: [{ text: '이 문장은 원문 어디에도 없다' }] })])];
+  assert.equal(await runProcess(), 1);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /최대 2개/, 'the cap is told to the model');
+
+  const src = sourceOf(id);
+  assert.deepEqual(src.data.claims, ['실패 유형 분류가 자동 채점보다 먼저다'], 'the claim without real evidence was dropped');
+  assert.equal(src.data.distill, 2);
+  assert.ok(src.body.includes('> 출력 100개를 직접 읽어야 한다') && !src.body.includes('원문에 없는 대표 인용'), 'source quotes are checked too');
+
+  const note = readDoc(path.join(K, 'notes/실패 유형 분류가 자동 채점보다 먼저다.md'));
+  assert.equal(note.data.distill, 2);
+  assert.equal(note.data.evidence, '경험');
+  assert.equal(note.data.reflected, false);
+  const text = note.body;
+  const order = ['# 실패 유형 분류가', '## 맥락', '## 근거', '## 조건과 한계', '## 열린 질문', '---\n출처: [['].map((h) => text.indexOf(h));
+  assert.ok(order.every((i, n) => i >= 0 && (n === 0 || i > order[n - 1])), 'sections come in a fixed order');
+  assert.ok(text.includes('> 실패 유형을 분류하지 않으면 개선할 방향을 알 수 없다'));
+  assert.ok(text.includes('- 실패 유형이 계속 바뀌는 제품에서는'));
+  assert.deepEqual(verifyAll(), []);
+  assert.equal(git('status', '--porcelain'), '');
+});
+
+test('a style violation is sent back once; unverifiable evidence is never accepted', async () => {
+  const id = enqueue(RAW + pad(1200));
+  prompts.length = 0;
+  const polite = claim({ title: '출력을 직접 읽어야 고칠 곳이 보인다', body: '작성자는 출력을 직접 읽으라고 합니다. 그래야 고칠 곳이 보입니다.' });
+  replies = [reduced([polite]), reduced([claim({ title: '출력을 직접 읽어야 고칠 곳이 보인다' })])];
+  assert.equal(await runProcess(), 1);
+  assert.equal(prompts.length, 2, 'retried once');
+  assert.match(prompts[1], /형식 규칙 위반/);
+  assert.ok(!read('notes/출력을 직접 읽어야 고칠 곳이 보인다.md').includes('작성자는'));
+  assert.deepEqual(sourceOf(id).data.claims, ['출력을 직접 읽어야 고칠 곳이 보인다']);
+
+  const bad = enqueue(RAW + pad(1200));
+  replies = [reduced([claim({ title: '근거를 지어낸 주장은 끝까지 받지 않는다', quotes: [{ text: '지어낸 인용문이다 정말로' }] })])];
+  assert.equal(await runProcess(), 0);
+  assert.equal(Q.get(bad).status, 'failed');
+  assert.match(Q.get(bad).error, /원문에 없습니다/);
+  assert.ok(!exists(`notes/sources/${bad}.md`) && !exists('notes/근거를 지어낸 주장은 끝까지 받지 않는다.md'));
+  assert.equal(git('status', '--porcelain'), '');
+});
+
+test('numbers that are not in the raw text are flagged on the note, not silently kept', async () => {
+  assert.deepEqual(D.numbersNotInRaw('출력 100개를 읽었고 정확도는 87.5%, 표본은 1,200건이다. 3가지 유형.', '출력 100개를 직접 읽어야 한다. 표본 1200건.'), ['87.5']);
+  const id = enqueue(RAW + pad(1200));
+  prompts.length = 0;
+  const made = claim({ title: '출력을 250개 읽으면 실패 유형이 드러난다', body: '출력 250개를 직접 읽으면 실패 유형이 드러난다. 그 뒤에 채점기를 만든다.' });
+  replies = [reduced([made])];
+  assert.equal(await runProcess(), 1);
+  assert.equal(prompts.length, 2, 'sent back once with the numbers named');
+  assert.match(prompts[1], /숫자 250/);
+  const note = readDoc(path.join(K, 'notes/출력을 250개 읽으면 실패 유형이 드러난다.md'));
+  assert.equal(note.data.verify, '수치 원문 대조 필요');
+  assert.ok(note.body.includes('> ⚠️ 본문의 수치 250'));
+  assert.deepEqual(sourceOf(id).data.claims, ['출력을 250개 읽으면 실패 유형이 드러난다']);
+  assert.deepEqual(verifyAll(), []);
+});
+
+test('short text yields one note even when the model offers more; nothing to claim becomes a light source', async () => {
+  const short = enqueue(RAW);
+  replies = [reduced([claim({ title: '짧은 글에서는 주장 하나만 남긴다' }), claim({ title: '두 번째 주장은 상한에 걸려 버려진다' })])];
+  assert.equal(await runProcess(), 1);
+  assert.deepEqual(sourceOf(short).data.claims, ['짧은 글에서는 주장 하나만 남긴다']);
+
+  const ad = enqueue('전자책 판매 페이지다. 목차와 가격만 있다. 지금 구매하면 할인한다.');
+  replies = [reduced([], { quotes: [], no_claims_reason: '판매 안내뿐이고 근거를 댄 주장이 없다' })];
+  assert.equal(await runProcess(), 1);
+  const src = sourceOf(ad);
+  assert.equal(src.data.tier, 'light');
+  assert.equal(src.data.claims, undefined);
+  assert.ok(src.body.includes('없음 — 판매 안내뿐이고'));
+  assert.equal(Q.get(ad).tier, 'light');
+  assert.equal(Q.get(ad).relations, undefined);
+
+  const silent = enqueue(RAW);
+  replies = [reduced([])];
+  assert.equal(await runProcess(), 0, 'no claims and no reason is a format error');
+  assert.equal(Q.get(silent).status, 'failed');
+});
+
+test('long text is distilled section by section and the uncovered tail is marked', async () => {
+  const keep = config.limits.rawCharsForLlm;
+  config.limits.rawCharsForLlm = 1500;
+  try {
+    const tail = '뒤 구간에만 있는 문장이다. 회귀 시험은 배포 전에 돌려야 한다.';
+    const body = `${RAW}\n\n${pad(1300)}${tail}\n\n${pad(1300)}${pad(1500).repeat(4)}`;
+    const id = enqueue(body);
+    prompts.length = 0;
+    replies = [
+      reduced([claim({ title: '앞 구간에서 나온 주장은 그대로 남는다' })]),
+      { summary: ['뒤 구간 요약'], claims: [claim({ title: '회귀 시험은 배포 전에 돌려야 한다고 본다', quotes: [{ text: '회귀 시험은 배포 전에 돌려야 한다' }] }), claim({ title: '앞 구간에서 나온 주장은 그대로 남는다' })] },
+      { summary: [], claims: [] },
+    ];
+    assert.equal(await runProcess(), 1);
+    assert.equal(prompts.length, config.limits.reduceChunks, 'one call per section, up to the limit');
+    assert.match(prompts[1], /2번째 구간/);
+    assert.ok(prompts[1].includes('- 앞 구간에서 나온 주장은 그대로 남는다'), 'later sections are told what was already taken');
+    const src = sourceOf(id);
+    assert.deepEqual(src.data.claims, ['앞 구간에서 나온 주장은 그대로 남는다', '회귀 시험은 배포 전에 돌려야 한다고 본다'], 'a repeated title is not written twice');
+    assert.match(String(src.data.partial), /^\d+\/\d+$/);
+    assert.ok(src.body.includes('까지만 증류했습니다'));
+    assert.deepEqual(verifyAll(), []);
+  } finally {
+    config.limits.rawCharsForLlm = keep;
+  }
+});
+
+test('verify re-checks evidence of new-format notes against the raw text', () => {
+  const src = Object.keys(Object.fromEntries(fs.readdirSync(path.join(K, 'notes/sources')).map((f) => [f.replace(/\.md$/, ''), 1])))[0];
+  const mk = (name, body, data = {}) => put(`notes/${name}.md`, stringifyDoc({ type: 'claim', title: name, sources: [src], distill: 2, ...data }, `# ${name}\n\n${body}\n\n---\n출처: [[${src}|출처]]`));
+  mk('근거가 바뀐 노트는 검증에 걸린다', '본문이다.\n\n## 맥락\n누가 어떤 상황에서 한 말인지 적었다.\n\n## 근거\n> 누군가 손으로 고쳐 넣은 가짜 인용이다');
+  mk('맥락이 없는 노트는 검증에 걸린다', '본문이다.\n\n## 근거\n> 실패 유형을 분류하지 않으면 개선할 방향을 알 수 없다');
+  mk('옛 형식 노트는 근거를 요구하지 않는다', '본문이다.', { distill: undefined });
+  const p = verifyAll();
+  assert.ok(p.some((x) => x.startsWith('근거가 원문에 없음') && x.includes('근거가 바뀐 노트')));
+  assert.ok(p.some((x) => x.startsWith('맥락 누락') && x.includes('맥락이 없는 노트')));
+  assert.ok(!p.some((x) => x.includes('옛 형식 노트')));
+  for (const n of ['근거가 바뀐 노트는 검증에 걸린다', '맥락이 없는 노트는 검증에 걸린다', '옛 형식 노트는 근거를 요구하지 않는다']) fs.rmSync(path.join(K, `notes/${n}.md`));
+  assert.deepEqual(verifyAll(), []);
+});
+
+// ---------------- 재증류 ----------------
+const OLD_SRC = '20261101-web-old00001';
+const KEEP_SRC = '20261101-web-old00002';
+const O1 = '옛 형식의 첫 주장';
+const O2 = '옛 형식의 둘째 주장';
+const SAME = '제목이 그대로 다시 나오는 주장은 이어진다';
+const OTHER = '다른 출처의 주장은 그대로 남는다';
+const TOPIC = '평가 방법';
+
+function oldFixture() {
+  const v1 = (name, source, extra = '', data = {}) =>
+    put(`notes/${name}.md`, stringifyDoc({ type: 'claim', title: name, sources: [source], tags: ['llm-평가'], created: '2026-11-01T00:00:00.000Z', processed_by: 'test', reflected: true, topics: [TOPIC], ...data }, `# ${name}\n\n작성자는 이렇게 말합니다.${extra}\n\n---\n출처: [[${source}|출처]]`));
+  for (const id of [OLD_SRC, KEEP_SRC]) put(`raw/2026/11/${id}.raw.md`, stringifyDoc({ id, title: `옛 글 ${id}`, source: `https://example.com/${id}`, platform: 'web' }, RAW + pad(1200)));
+  v1(O1, OLD_SRC, `\n\n## 관련\n- [[${OTHER}]]`);
+  v1(O2, OLD_SRC);
+  v1(SAME, OLD_SRC);
+  v1(OTHER, KEEP_SRC, `\n\n## 관계\n- upstream:: [[${O1}]] — 실패 유형을 분류하지 않으면 개선할 방향을 알 수 없다 ([[${OLD_SRC}]])\n\n## 관련\n- [[${O1}]]`, { upstream: [`[[${O1}]]`] });
+  put(`notes/sources/${OLD_SRC}.md`, stringifyDoc({ type: 'source', id: OLD_SRC, title: '옛 글', raw: `raw/2026/11/${OLD_SRC}.raw.md`, tier: 'deep', claims: [O1, O2, SAME] }, `# 옛 글\n\n## 왜 저장했나\n평가 참고용 (사용자 메모)\n\n## 원자 노트\n- [[${O1}]]\n- [[${O2}]]\n- [[${SAME}]]\n\n## 원문\n- [[${OLD_SRC}.raw|원문 보기]]`));
+  put(`notes/sources/${KEEP_SRC}.md`, stringifyDoc({ type: 'source', id: KEEP_SRC, title: '남는 글', raw: `raw/2026/11/${KEEP_SRC}.raw.md`, tier: 'deep', claims: [OTHER], distill: 2 }, `# 남는 글\n\n## 원자 노트\n- [[${OTHER}]]\n\n## 원문\n- [[${KEEP_SRC}.raw|원문 보기]]`));
+  put(`topics/${TOPIC}.md`, stringifyDoc({ type: 'topic', title: TOPIC, notes_count: 4 }, `# ${TOPIC}\n\n## 개요\n평가는 실패 읽기에서 시작한다 [[${O1}]]. 지표는 나중이다 [[${OTHER}]].\n\n## 노트\n- [[${O1}]] — 첫 주장\n- [[${O2}]] — 둘째 주장\n- [[${SAME}]] — 이어지는 주장\n- [[${OTHER}]] — 다른 출처`));
+  put('topics/비게 될 주제.md', stringifyDoc({ type: 'topic', title: '비게 될 주제', notes_count: 1 }, `# 비게 될 주제\n\n## 개요\n한 노트뿐이다 [[${O2}]].\n\n## 노트\n- [[${O2}]] — 유일한 노트`));
+  commit('old fixture');
+}
+
+test('redistill replaces the old notes of a source and cleans up what pointed at them', async () => {
+  oldFixture();
+  assert.deepEqual(verifyAll(), []);
+  assert.ok(RD.redistillTargets().pending.includes(OLD_SRC));
+  assert.ok(!RD.redistillTargets().pending.includes(KEEP_SRC), 'already in the new format');
+  const cand = R.proposeRelations({ source_id: OLD_SRC, provider: 'test', newClaims: [O2], proposals: [{ from: O2, to: OTHER, type: 'contradicts', label: '라벨', quote: '실패 유형을 분류하지 않으면 개선할 방향을 알 수 없다' }] }).saved[0];
+
+  prompts.length = 0;
+  replies = [reduced([claim({ title: SAME }), claim({ title: '새 형식으로 다시 쓴 주장이 옛 주장을 대신한다' })])];
+  const head = git('rev-parse', 'HEAD');
+  const r = await RD.runRedistill({ ids: [OLD_SRC] });
+  assert.deepEqual({ done: r.done, removed: r.removed, added: r.added }, { done: 1, removed: 3, added: 2 });
+  assert.match(prompts[0], /사용자 메모: 평가 참고용/, 'the memo kept in the old source note is passed on');
+
+  assert.ok(!exists(`notes/${O1}.md`) && !exists(`notes/${O2}.md`), 'old notes are gone');
+  const same = readDoc(path.join(K, `notes/${SAME}.md`));
+  assert.equal(same.data.distill, 2, 'a note whose title came back is rewritten in place');
+  assert.ok(same.body.includes('## 맥락') && !same.body.includes('작성자는 이렇게'));
+  assert.deepEqual(sourceOf(OLD_SRC).data.claims, [SAME, '새 형식으로 다시 쓴 주장이 옛 주장을 대신한다']);
+  assert.equal(sourceOf(OLD_SRC).data.distill, 2);
+  assert.ok(sourceOf(OLD_SRC).body.includes('평가 참고용 (사용자 메모)'));
+
+  const topic = readDoc(path.join(K, `topics/${TOPIC}.md`));
+  assert.ok(!topic.body.includes(`[[${O1}]]`) && !topic.body.includes(`[[${O2}]]`));
+  assert.ok(topic.body.includes(`평가는 실패 읽기에서 시작한다 ${O1}.`), 'a link inside a sentence becomes plain text');
+  assert.ok(topic.body.includes(`- [[${SAME}]] — 이어지는 주장`) && topic.body.includes(`- [[${OTHER}]]`), 'lines of surviving notes stay');
+  assert.equal(topic.data.notes_count, 2);
+
+  const other = readDoc(path.join(K, `notes/${OTHER}.md`));
+  assert.equal(other.data.upstream, undefined, 'a typed relation to a removed note is dropped');
+  assert.ok(!other.body.includes('## 관계') && !other.body.includes('## 관련'), 'emptied headings are removed');
+  assert.ok(other.body.includes(`출처: [[${KEEP_SRC}|출처]]`));
+  assert.equal(R.getRelationCandidate(cand.id).status, 'rejected', 'a pending candidate about a removed note is closed');
+
+  assert.deepEqual(verifyAll(), []);
+  assert.equal(git('status', '--porcelain'), '');
+  assert.equal(git('rev-list', '--count', `${head}..HEAD`), '1', 'one commit per source');
+  assert.match(git('log', '-1', '--format=%an %s'), /^info-pipeline redistill\(ollama\): 20261101-web-old00001 -3 \+2 notes$/);
+  assert.ok(!RD.redistillTargets().pending.includes(OLD_SRC));
+});
+
+test('a failed redistill leaves the old notes untouched and is not retried until asked', async () => {
+  const id = '20261102-web-old00003';
+  put(`raw/2026/11/${id}.raw.md`, stringifyDoc({ id, title: '실패할 글', source: `https://example.com/${id}`, platform: 'web' }, RAW + pad(1200)));
+  put('notes/실패해도 남아야 하는 옛 주장.md', stringifyDoc({ type: 'claim', title: '실패해도 남아야 하는 옛 주장', sources: [id], reflected: true }, `# 실패해도 남아야 하는 옛 주장\n\n본문.\n\n---\n출처: [[${id}|출처]]`));
+  put(`notes/sources/${id}.md`, stringifyDoc({ type: 'source', id, title: '실패할 글', raw: `raw/2026/11/${id}.raw.md`, tier: 'deep', claims: ['실패해도 남아야 하는 옛 주장'] }, `# 실패할 글\n\n## 원문\n- [[${id}.raw|원문 보기]]`));
+  commit('old fixture 2');
+  const head = git('rev-parse', 'HEAD');
+
+  replies = [reduced([claim({ quotes: [{ text: '지어낸 인용문이다 정말로' }] })])];
+  const r = await RD.runRedistill({ limit: 5 });
+  assert.equal(r.done, 0);
+  assert.equal(git('rev-parse', 'HEAD'), head);
+  assert.equal(git('status', '--porcelain'), '');
+  assert.ok(exists('notes/실패해도 남아야 하는 옛 주장.md'));
+  assert.deepEqual(RD.redistillTargets(), { pending: [], failed: [id] });
+
+  assert.equal(RD.retryRedistill(), 1);
+  assert.deepEqual(RD.redistillTargets(), { pending: [id], failed: [] });
+  replies = [reduced([claim({ title: '다시 시도하면 새 형식으로 바뀐다' })])];
+  assert.equal((await RD.runRedistill({ limit: 5 })).done, 1);
+  assert.ok(!exists('notes/실패해도 남아야 하는 옛 주장.md') && exists('notes/다시 시도하면 새 형식으로 바뀐다.md'));
+  assert.deepEqual(RD.redistillTargets(), { pending: [], failed: [] });
+});
+
+test('when everything is redistilled and woven back, empty topic maps are removed once', () => {
+  assert.equal(RD.finishRedistill(), null, 'new notes are not woven into topics yet');
+  assert.ok(exists('topics/비게 될 주제.md'), 'emptied topics are kept until the end so their names can be reused');
+  for (const f of fs.readdirSync(path.join(K, 'notes')).filter((f) => f.endsWith('.md'))) {
+    const d = readDoc(path.join(K, 'notes', f));
+    if (d.data.reflected !== false) continue;
+    put(`notes/${f}`, stringifyDoc({ ...d.data, reflected: true, topics: ['비게 될 주제', TOPIC] }, d.body));
+  }
+  commit('reflected');
+  const end = RD.finishRedistill();
+  assert.deepEqual(end.pruned, ['비게 될 주제']);
+  assert.ok(!exists('topics/비게 될 주제.md') && exists(`topics/${TOPIC}.md`));
+  assert.deepEqual(readDoc(path.join(K, `notes/${SAME}.md`)).data.topics, [TOPIC], 'removed topic names leave the notes');
+  assert.equal(git('status', '--porcelain'), '');
+  assert.equal(RD.finishRedistill(), null, 'only once');
+  assert.deepEqual(verifyAll(), []);
+});

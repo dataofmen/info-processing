@@ -6,6 +6,7 @@ import { runCapture } from './stages/capture.ts';
 import { runProcess } from './stages/process.ts';
 import { runReflect } from './stages/reflect.ts';
 import { runRelate } from './stages/relate.ts';
+import { finishRedistill, redistillTargets, retryRedistill, runRedistill } from './stages/redistill.ts';
 import { applyApproved, listRelationCandidates, retryFailedApplies } from './relations.ts';
 import { buildIndex } from './indexer.ts';
 import { verifyAll } from './verify.ts';
@@ -64,8 +65,30 @@ const reflect = () =>
     const n = await runReflect();
     // 주제에 엮인 새 claim과 같은 주제 claim 사이의 관계를 제안한다. 후보로만 저장하므로 색인과 무관하다
     await runRelate().catch((e) => log('relate 오류:', e.message));
-    return n ? buildIndex() : 0;
+    const wrapped = await wrapUpRedistill();
+    return n || wrapped ? buildIndex() : 0;
   });
+/**
+ * 옛 형식 원자 노트를 원문에서 다시 증류한다(D24). 새 노트는 곧바로 주제 지도에 다시 엮는다.
+ * 남은 출처가 없어지면 빈 주제 지도를 정리한다.
+ */
+const redistill = (opts: { limit?: number; ids?: string[] } = {}) =>
+  stage('redistill', async () => {
+    const r = await runRedistill(opts);
+    if (!r.done) return 0;
+    // reflect는 한 번에 reflectNotesPerRun개씩 엮는다. 방금 만든 노트를 다 엮을 때까지(최대 5번)
+    for (let i = 0; i < 5 && (await runReflect()); i++);
+    await wrapUpRedistill();
+    return buildIndex();
+  });
+/** 재증류가 끝났으면(남은 출처 없음 + 새 노트가 모두 주제에 엮임) 빈 주제 지도를 정리하고 알린다 */
+async function wrapUpRedistill() {
+  const end = finishRedistill();
+  if (!end) return false;
+  log(`redistill 마무리: 빈 주제 지도 ${end.pruned.length}개 정리`);
+  await notify(`♻️ 재증류 완료: 옛 형식 출처가 더 없습니다. 빈 주제 지도 ${end.pruned.length}개 정리${end.failed ? ` · 실패 ${end.failed}건은 retry로 다시` : ''}.`);
+  return true;
+}
 const backupDaily = () =>
   stage('backup', async () => {
     // 따로 띄운 프로세스에서 돌린다. 백업 폴더가 막혀도 웹·MCP·일정이 멈추지 않는다
@@ -87,8 +110,9 @@ async function health() {
   const { listCandidates } = await import('./conversation-knowledge.ts');
   const pending = listCandidates('pending').length;
   const relations = listRelationCandidates('pending').length;
+  const old = redistillTargets();
   await notify(
-    `📋 일일 상태 ${today}\n수집 ${todays}건 · 대기 ${(c.queued || 0) + (c.captured || 0) + (c.triaged || 0)} · 증류 대기 ${c.reduced || 0} · 보류 ${c.waiting || 0} · 실패 ${c.failed || 0}\n최근 3일 수집 성공률 ${ops.capture_rate}% · 부분 저장 ${ops.partial_rate}% · 원자 노트 ${ops.claims}개\n검증 문제 ${problems.length}건${pending ? ` · 대화 지식 후보 ${pending}건 검토 대기(웹 UI 운영 화면)` : ''}${relations ? ` · 관계 후보 ${relations}건 검토 대기(/ops/relations)` : ''}${exposure}\n진단: ${action}`,
+    `📋 일일 상태 ${today}\n수집 ${todays}건 · 대기 ${(c.queued || 0) + (c.captured || 0) + (c.triaged || 0)} · 증류 대기 ${c.reduced || 0} · 보류 ${c.waiting || 0} · 실패 ${c.failed || 0}\n최근 3일 수집 성공률 ${ops.capture_rate}% · 부분 저장 ${ops.partial_rate}% · 원자 노트 ${ops.claims}개\n검증 문제 ${problems.length}건${pending ? ` · 대화 지식 후보 ${pending}건 검토 대기(웹 UI 운영 화면)` : ''}${relations ? ` · 관계 후보 ${relations}건 검토 대기(/ops/relations)` : ''}${old.pending + old.failed ? `\n재증류 남은 출처 ${old.pending}건${old.failed ? ` · 실패 ${old.failed}건` : ''}` : ''}${exposure}\n진단: ${action}`,
   );
 }
 
@@ -117,6 +141,8 @@ async function serve() {
     ['process-night', '02:00', process_],
     ['reflect', '03:30', reflect],
     ['backup', '05:00', backupDaily],
+    // 기존 노트 재증류. REDISTILL_PER_RUN을 정한 동안만, 남은 출처가 있을 때만 돈다(백업 뒤, 아침 점검 전)
+    ...(config.limits.redistillPerRun ? [['redistill', '05:20', async () => (redistillTargets().pending.length ? redistill({ limit: config.limits.redistillPerRun }) : 0)] as [string, string, () => Promise<unknown>]] : []),
     ['health', '08:00', health],
     ['ops-snapshot', '08:05', async () => { saveOpsSnapshot(3); }],
     ['retry-login', '08:10', () => capture(true)],
@@ -181,6 +207,11 @@ async function main() {
       return void (await process_());
     case 'reflect':
       return void (await reflect());
+    case 'redistill': {
+      const ids = args.filter((a) => /^\d{8}-[\w-]+$/.test(a));
+      if (flag('--status')) return console.log(redistillTargets());
+      return void (await redistill({ ids, limit: Number(opt('--limit') || config.limits.redistillPerRun || 10) }));
+    }
     case 'run': // 전 단계 한 번에
       await capture(true);
       await process_();
@@ -200,6 +231,8 @@ async function main() {
     case 'ops':
       return console.log(JSON.stringify(saveOpsSnapshot(Number(opt('--days') || 3)), null, 2));
     case 'retry': {
+      const redo = retryRedistill();
+      if (redo) log(`재증류 재시도: ${redo}건`);
       const again = retryFailedApplies();
       if (again) log(`관계 반영 재시도: ${again}건(다음 단계 시작 때)`);
       for (const i of Q.all().filter((i) => i.relations === 'failed')) {
@@ -253,6 +286,7 @@ async function main() {
     default:
       console.log(`사용법: npm run cli -- <명령>
   init | add <url...> [--deep] [--memo 메모] | capture [--retry] | process | reflect | run
+  redistill [--limit 10] [--status] [<출처 id>...]
   index [--no-embed] | verify | status | health | ops [--days 3] | retry [--waiting] | login | mcp | web | serve
   doctor | backup [--out 파일] [--with-assets] | restore <백업.tar.gz> [--force]`);
   }
