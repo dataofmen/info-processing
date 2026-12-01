@@ -309,9 +309,9 @@ export async function reviewClaims(meta: SourceMeta, body: string, claims: Claim
     if (!Array.isArray(v.claims)) throw new Error('claims 누락');
     return flagged.map((f) => {
       const got = v.claims.find((x: any) => Number(x?.note) === f.n);
-      const next = normalizeClaim({ ...f.claim, title: got?.title || f.claim.title, body: got?.body });
-      // 고쳐 쓴 결과가 비었으면 지적된 문장을 그냥 지운 것으로 본다
-      return next || null;
+      // 노트를 빼먹은 응답은 받지 않는다. 본문을 비워 돌려준 것만 "고칠 수 없어 지움"으로 본다
+      if (!got) throw new Error(`노트 ${f.n} 누락`);
+      return normalizeClaim({ ...f.claim, title: got.title || f.claim.title, body: got.body });
     });
   });
   const revised: { n: number; claim: Claim }[] = [];
@@ -334,13 +334,13 @@ export async function reviewClaims(meta: SourceMeta, body: string, claims: Claim
       const [title, ...sentences] = rows[i];
       const keep = sentences.filter((s) => s.verdict !== 'unsupported').map((s) => s.sentence);
       stats.cut_sentences += sentences.length - keep.length;
-      stats.fixed += flagged.find((f) => f.n === r.n)!.issues.length - (sentences.length - keep.length) - (title.verdict === 'unsupported' ? 1 : 0);
+      const still = sentences.length - keep.length + (title.verdict === 'unsupported' ? 1 : 0);
+      stats.fixed += Math.max(0, flagged.find((f) => f.n === r.n)!.issues.length - still);
       out[r.n - 1] = { ...r.claim, body: title.verdict === 'unsupported' ? '' : keep.join(' '), reviewed: again.provider };
     });
   }
   const kept = out.filter((c) => c.body.trim());
   stats.cut_claims = out.length - kept.length;
-  stats.fixed = Math.max(0, stats.fixed);
   for (const c of kept) {
     const loose = numbersNotInRaw(`${c.title}\n${c.body}`, body);
     c.loose_numbers = loose.length ? loose : undefined;
