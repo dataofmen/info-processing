@@ -1,8 +1,8 @@
 export const CSS = `
 :root{--bg:#fbfaf8;--panel:#fff;--ink:#1d1d1f;--sub:#5f6368;--line:#e7e4df;--acc:#2f5bea;--acc-soft:#eef2ff;
---topic:#7c3aed;--claim:#0f766e;--source:#b45309;--raw:#64748b;--warn:#c2410c;--r:10px}
+--topic:#7c3aed;--claim:#0f766e;--explainer:#be185d;--source:#b45309;--raw:#64748b;--warn:#c2410c;--r:10px}
 @media (prefers-color-scheme:dark){:root{--bg:#141517;--panel:#1c1d20;--ink:#ececec;--sub:#9aa0a6;--line:#2c2e33;--acc:#7c9cff;--acc-soft:#1f2640;
---topic:#b196ff;--claim:#4fd1c5;--source:#f0a95a;--raw:#94a3b8;--warn:#fb923c}}
+--topic:#b196ff;--claim:#4fd1c5;--explainer:#f472b6;--source:#f0a95a;--raw:#94a3b8;--warn:#fb923c}}
 *{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.65 "Pretendard Variable",Pretendard,-apple-system,BlinkMacSystemFont,system-ui,sans-serif;word-break:keep-all;overflow-wrap:anywhere}
 a{color:inherit;text-decoration:none}a:hover{color:var(--acc)}
@@ -34,7 +34,7 @@ button{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600;
 .rs{color:var(--sub);font-size:13.5px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .rm{color:var(--sub);font-size:12px;margin-top:4px}
 .badge{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:999px;border:1px solid currentColor;line-height:1.5;white-space:nowrap}
-.t-topic{color:var(--topic)}.t-claim{color:var(--claim)}.t-source{color:var(--source)}.t-raw{color:var(--raw)}
+.t-topic{color:var(--topic)}.t-claim{color:var(--claim)}.t-explainer{color:var(--explainer)}.t-source{color:var(--source)}.t-raw{color:var(--raw)}
 .tier-deep{color:var(--acc)}.tier-light{color:var(--sub)}.tier-archive{color:var(--raw);border-style:dashed}
 .st-failed{color:var(--warn)}.st-waiting{color:var(--source)}.st-queued,.st-captured,.st-triaged,.st-reduced{color:var(--sub)}
 .tabs{display:flex;gap:4px;margin-bottom:12px;flex-wrap:wrap}.tabs a{padding:5px 12px;border:1px solid var(--line);border-radius:999px;font-size:13px;color:var(--sub)}.tabs a.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
@@ -62,7 +62,7 @@ aside section{background:var(--panel);border:1px solid var(--line);border-radius
 export const GRAPH_JS = `
 (async()=>{const el=document.getElementById('graph');if(!el)return;
 const g=await (await fetch(el.dataset.src)).json();if(g.nodes.length<2){el.innerHTML='<p class="muted" style="padding:10px;font-size:13px">연결된 노트가 아직 없습니다.</p>';return}
-const css=getComputedStyle(document.documentElement);const col={topic:css.getPropertyValue('--topic'),claim:css.getPropertyValue('--claim'),source:css.getPropertyValue('--source'),raw:css.getPropertyValue('--raw')};
+const css=getComputedStyle(document.documentElement);const col={topic:css.getPropertyValue('--topic'),claim:css.getPropertyValue('--claim'),explainer:css.getPropertyValue('--explainer'),source:css.getPropertyValue('--source'),raw:css.getPropertyValue('--raw')};
 const W=el.clientWidth,H=el.clientHeight;const idx=new Map();g.nodes.forEach((n,i)=>{n.x=W/2+Math.cos(i)*80*Math.random();n.y=H/2+Math.sin(i)*80*Math.random();n.vx=0;n.vy=0;idx.set(n.id,n)});
 const E=g.edges.map(e=>[idx.get(e.s),idx.get(e.t)]).filter(e=>e[0]&&e[1]);const deg=new Map();E.forEach(([a,b])=>{deg.set(a,(deg.get(a)||0)+1);deg.set(b,(deg.get(b)||0)+1)});
 for(let it=0;it<300;it++){const k=1-it/300;for(const a of g.nodes)for(const b of g.nodes){if(a===b)continue;let dx=a.x-b.x,dy=a.y-b.y,d2=dx*dx+dy*dy+.01;const f=900/d2;a.vx+=dx*f*.05;a.vy+=dy*f*.05}

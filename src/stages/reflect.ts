@@ -5,6 +5,7 @@ import * as Q from '../queue.ts';
 import { LimitError, ask } from '../llm/runners.ts';
 import { gitCommit, gitRevert, wikiAlias, log, now, readDoc, slugify, stringifyDoc, walk, writeFile } from '../util.ts';
 import { verifyAll } from '../verify.ts';
+import { connectExplainer } from '../explain.ts';
 
 type Note = { name: string; rel: string; data: any; body: string };
 
@@ -65,7 +66,7 @@ function stripBadLinks(text: string, valid: Set<string>) {
 }
 
 export async function runReflect() {
-  const allNotes = load('notes').filter((n) => !n.rel.startsWith('notes/sources/'));
+  const allNotes = load('notes').filter((n) => !n.rel.startsWith('notes/sources/') && !n.rel.startsWith('notes/explainers/'));
   const sources = load('notes/sources');
   const claims = allNotes.filter((n) => n.data.type === 'claim' && n.data.reflected === false).slice(0, config.limits.reflectNotesPerRun);
   const lights = sources.filter((n) => n.data.tier === 'light' && n.data.reflected === false).slice(0, config.limits.reflectNotesPerRun);
@@ -169,6 +170,9 @@ export async function runReflect() {
     writeFile(kpath(n.rel), stringifyDoc(n.data, n.body));
     written.push(n.rel);
   }
+
+  // 해설 노트(D26)는 그 출처의 노트가 엮인 주제를 따라간다: 주제 링크와 reflected를 지금 상태에 맞춘다
+  for (const id of new Set([...claims.flatMap((c) => (Array.isArray(c.data.sources) ? c.data.sources : [])), ...lights.map((l) => l.name)].map(String))) written.push(...connectExplainer(id));
 
   const problems = verifyAll({ only: [...new Set(written)] });
   if (problems.length) {

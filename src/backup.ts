@@ -31,6 +31,7 @@ function stateEntries(): Record<string, string> {
     uploads: config.uploadsDir,
     'schedule.json': path.join(config.stateDir, 'schedule.json'),
     'redistill.json': path.join(config.stateDir, 'redistill.json'),
+    'explain.json': path.join(config.stateDir, 'explain.json'),
   };
 }
 

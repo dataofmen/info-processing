@@ -7,6 +7,7 @@ import { runProcess } from './stages/process.ts';
 import { runReflect } from './stages/reflect.ts';
 import { runRelate } from './stages/relate.ts';
 import { closeRun, finishRedistill, redistillStatus, redistillTargets, resumeRedistill, retryRedistill, runRedistill } from './stages/redistill.ts';
+import { closeExplainRun, explainStatus, explainTargets, resumeExplain, retryExplain, runExplain } from './stages/explain.ts';
 import { auditBatch } from './audit.ts';
 import { applyApproved, listRelationCandidates, retryFailedApplies } from './relations.ts';
 import { buildIndex } from './indexer.ts';
@@ -93,6 +94,20 @@ const redistill = (opts: { limit?: number; ids?: string[] } = {}) =>
     if (r.done) await wrapUpRedistill();
     return r.done;
   });
+/**
+ * 이미 처리된 출처에 해설 노트를 채운다(D26). 새로 수집한 글은 증류할 때 함께 받으므로 여기는 그 전의 출처와
+ * 그때 받지 못한 출처가 대상이다. 실행마다 증거를 남기고, 증거가 나쁘면 스스로 멈춘다(D25).
+ */
+const explainNotes = (opts: { limit?: number; ids?: string[]; force?: boolean } = {}) =>
+  stage('explain', async () => {
+    const r = await runExplain(opts);
+    if (!r.done && !r.failedNow) return 0;
+    const end = closeExplainRun(r);
+    log(end.line);
+    await notify(end.line);
+    if (r.done) await buildIndex();
+    return r.done;
+  });
 /** 재증류가 끝났으면(남은 출처 없음 + 새 노트가 모두 주제에 엮임) 빈 주제 지도를 정리하고 알린다 */
 async function wrapUpRedistill() {
   const end = finishRedistill();
@@ -124,9 +139,11 @@ async function health() {
   const relations = listRelationCandidates('pending').length;
   const old = redistillTargets();
   const stopped = redistillStatus().halted;
+  const exHalted = explainStatus().halted;
+  const exLine = exHalted ? `\n해설 노트 채우기 ⛔ 멈춰 있음(${exHalted.reason})` : '';
   const oldLine = old.pending.length + old.failed.length ? `\n재증류 남은 출처 ${old.pending.length}건${old.failed.length ? ` · 실패 ${old.failed.length}건` : ''}${stopped ? ` · ⛔ 멈춰 있음(${stopped.reason})` : ''}` : '';
   await notify(
-    `📋 일일 상태 ${today}\n수집 ${todays}건 · 대기 ${(c.queued || 0) + (c.captured || 0) + (c.triaged || 0)} · 증류 대기 ${c.reduced || 0} · 보류 ${c.waiting || 0} · 실패 ${c.failed || 0}\n최근 3일 수집 성공률 ${ops.capture_rate}% · 부분 저장 ${ops.partial_rate}% · 원자 노트 ${ops.claims}개\n검증 문제 ${problems.length}건${pending ? ` · 대화 지식 후보 ${pending}건 검토 대기(웹 UI 운영 화면)` : ''}${relations ? ` · 관계 후보 ${relations}건 검토 대기(/ops/relations)` : ''}${oldLine}${exposure}\n진단: ${action}`,
+    `📋 일일 상태 ${today}\n수집 ${todays}건 · 대기 ${(c.queued || 0) + (c.captured || 0) + (c.triaged || 0)} · 증류 대기 ${c.reduced || 0} · 보류 ${c.waiting || 0} · 실패 ${c.failed || 0}\n최근 3일 수집 성공률 ${ops.capture_rate}% · 부분 저장 ${ops.partial_rate}% · 원자 노트 ${ops.claims}개\n검증 문제 ${problems.length}건${pending ? ` · 대화 지식 후보 ${pending}건 검토 대기(웹 UI 운영 화면)` : ''}${relations ? ` · 관계 후보 ${relations}건 검토 대기(/ops/relations)` : ''}${oldLine}${exLine}${exposure}\n진단: ${action}`,
   );
 }
 
@@ -158,6 +175,8 @@ async function serve() {
     // 기존 노트 재증류. REDISTILL_PER_RUN을 정한 동안만, 남은 출처가 있을 때만 돈다(백업 뒤, 아침 점검 전)
     ...(config.limits.redistillPerRun ? [['redistill', '05:20', async () => (redistillTargets().pending.length ? redistill({ limit: config.limits.redistillPerRun }) : 0)] as [string, string, () => Promise<unknown>]] : []),
     ['health', '08:00', health],
+    // 기존 출처에 해설 노트 채우기. EXPLAIN_PER_RUN을 정한 동안만, 해설 없는 출처가 있을 때만 돈다(아침 점검 뒤, 낮 처리 전)
+    ...(config.limits.explainPerRun ? [['explain', '09:00', async () => (explainTargets().pending.length ? explainNotes({ limit: config.limits.explainPerRun }) : 0)] as [string, string, () => Promise<unknown>]] : []),
     ['ops-snapshot', '08:05', async () => { saveOpsSnapshot(3); }],
     ['retry-login', '08:10', () => capture(true)],
   ];
@@ -226,6 +245,11 @@ async function main() {
       if (flag('--status')) return console.log(JSON.stringify({ ...redistillTargets(), ...redistillStatus() }, null, 2));
       return void (await redistill({ ids, limit: Number(opt('--limit') || config.limits.redistillPerRun || 10) }));
     }
+    case 'explain': {
+      const ids = args.filter((a) => /^\d{8}-[\w-]+$/.test(a));
+      if (flag('--status')) return console.log(JSON.stringify({ ...explainTargets(), ...explainStatus() }, null, 2));
+      return void (await explainNotes({ ids, limit: Number(opt('--limit') || config.limits.explainPerRun || 10), force: flag('--force') }));
+    }
     case 'run': // 전 단계 한 번에
       await capture(true);
       await process_();
@@ -248,6 +272,9 @@ async function main() {
       const redo = retryRedistill();
       if (redo) log(`재증류 재시도: ${redo}건`);
       if (resumeRedistill()) log('재증류 멈춤 해제');
+      const reExplain = retryExplain();
+      if (reExplain) log(`해설 노트 재시도: ${reExplain}건`);
+      if (resumeExplain()) log('해설 노트 채우기 멈춤 해제');
       const again = retryFailedApplies();
       if (again) log(`관계 반영 재시도: ${again}건(다음 단계 시작 때)`);
       for (const i of Q.all().filter((i) => i.relations === 'failed')) {
@@ -302,6 +329,7 @@ async function main() {
       console.log(`사용법: npm run cli -- <명령>
   init | add <url...> [--deep] [--memo 메모] | capture [--retry] | process | reflect | run
   redistill [--limit 10] [--status] [<출처 id>...]
+  explain [--limit 10] [--status] [--force] [<출처 id>...]
   index [--no-embed] | verify | status | health | ops [--days 3] | retry [--waiting] | login | mcp | web | serve
   doctor | backup [--out 파일] [--with-assets] | restore <백업.tar.gz> [--force]`);
   }

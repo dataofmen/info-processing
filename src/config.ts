@@ -11,7 +11,7 @@ export const config = {
   root,
   /** 'production'이면 운영 기기. 그 밖에는 serve·setup.sh·deploy.sh가 실행을 거부한다(운영 서비스를 다른 기기에서 실수로 띄우지 않게) */
   role: env.PIPELINE_ROLE || '',
-  /** git에 없는 운영 상태(대기열·잠금·일정·업로드·대화 후보·관계 후보). backup/restore 대상 */
+  /** git에 없는 운영 상태(대기열·잠금·일정·업로드·대화 후보·관계 후보·재증류·해설 기록). backup/restore 대상 */
   stateDir,
   uploadsDir: path.join(stateDir, 'uploads'),
   knowledgeDir: p(env.KNOWLEDGE_DIR, 'data/knowledge'),
@@ -51,6 +51,8 @@ export const config = {
     relate: list(env.LLM_RELATE_ORDER || env.LLM_REDUCE_ORDER, 'agy,codex,claude'),
     /** 기존 노트 재증류. 따로 정하지 않으면 증류(reduce)와 같은 순서 */
     redistill: list(env.LLM_REDISTILL_ORDER || env.LLM_REDUCE_ORDER, 'agy,codex,claude'),
+    /** 해설 노트(D26). 따로 정하지 않으면 증류(reduce)와 같은 순서 */
+    explain: list(env.LLM_EXPLAIN_ORDER || env.LLM_REDUCE_ORDER, 'agy,codex,claude'),
     /** 노트 검수(D25). 증류한 모델과 다른 모델이 맡도록 순서를 따로 둔다 */
     audit: list(env.LLM_AUDIT_ORDER, 'codex,agy:gemini-4-neon-medium,claude'),
     /** 증류 직후의 전수 검수(D25): 모든 노트의 제목·본문 문장을 원문과 대조한다 */
@@ -85,6 +87,14 @@ export const config = {
     /** 검수한 문장 가운데 원문이 뒷받침하지 않는 비율이 이를 넘으면 재증류를 멈춘다(검수 문장이 auditMinSentences개 이상일 때) */
     auditHaltRate: 0.2,
     auditMinSentences: 8,
+    /** 해설 노트(D26)를 만드는 등급. deep·light 가운데 고른다(EXPLAIN_TIERS=off면 만들지 않는다) */
+    explainTiers: list(env.EXPLAIN_TIERS, 'deep,light').filter((t) => t === 'deep' || t === 'light'),
+    /** 일정으로 하루에 해설 노트를 채울 기존 출처 수. 0이면 일정으로는 돌리지 않는다(명령으로만) */
+    explainPerRun: Math.max(0, Number(env.EXPLAIN_PER_RUN || 0)),
+    /** 해설 채우기 한 번이 잠금을 쥐는 최대 시간(분) */
+    explainMinutes: Math.max(1, Number(env.EXPLAIN_MINUTES || 45)),
+    /** 검수에서 지워야 할 문장이 이 비율을 넘으면(2문장 이상) 그 해설은 쓰지 않는다 */
+    explainMaxCutRate: 0.3,
     relatePerRun: 10,
     relateTargets: 120,
   },

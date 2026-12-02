@@ -13,6 +13,7 @@ import { latestBackup } from './backup.ts';
 import { checkExposure } from './exposure.ts';
 import { checkNtfy } from './notify.ts';
 import { redistillStatus, redistillTargets } from './stages/redistill.ts';
+import { explainStatus, explainTargets } from './stages/explain.ts';
 
 export type Level = 'ok' | 'warn' | 'fail';
 export type Check = { level: Level; name: string; detail: string; fix?: string };
@@ -147,7 +148,7 @@ function service(): Check[] {
 export async function doctor(): Promise<Check[]> {
   // 인터넷 공개(Funnel)는 운영 기기에서만 본다. 개발용 기기는 아무것도 공개하지 않는다
   const exposure = config.role === 'production' ? await checkExposure() : [];
-  return [nodeVersion(), ...secrets(), ...(await alerts()), ...repos(), ...state(), ...redistill(), ...(await tools()), ...service(), ...exposure];
+  return [nodeVersion(), ...secrets(), ...(await alerts()), ...repos(), ...state(), ...redistill(), ...explainers(), ...(await tools()), ...service(), ...exposure];
 }
 
 /** 알림이 실제로 가는가. 토큰이 거절되면 멈춤·상태 알림이 모두 사라진다 */
@@ -164,6 +165,15 @@ function redistill(): Check[] {
   if (!left.pending.length && !left.failed.length && !st.halted) return [];
   if (st.halted) return [{ level: 'warn', name: '재증류', detail: `스스로 멈춤: ${st.halted.reason}`, fix: '원인을 확인한 뒤 npm run cli -- retry (웹 UI 운영 화면에 최근 실행의 증거가 있다)' }];
   return [{ level: 'ok', name: '재증류', detail: `남은 출처 ${left.pending.length}건${left.failed.length ? ` · 실패 ${left.failed.length}건(retry로 다시)` : ''}${config.limits.redistillPerRun ? ` · 하루 ${config.limits.redistillPerRun}건` : ' · 일정 꺼짐'}` }];
+}
+
+/** 해설 노트(D26)를 아직 받지 못한 출처와 멈춤 여부 */
+function explainers(): Check[] {
+  const left = explainTargets();
+  const st = explainStatus();
+  if (!left.pending.length && !left.failed.length && !st.halted) return [];
+  if (st.halted) return [{ level: 'warn', name: '해설 노트', detail: `스스로 멈춤: ${st.halted.reason}`, fix: '원인을 확인한 뒤 npm run cli -- retry (웹 UI 운영 화면에 최근 실행의 증거가 있다)' }];
+  return [{ level: 'ok', name: '해설 노트', detail: `해설 없는 출처 ${left.pending.length}건${left.failed.length ? ` · 실패 ${left.failed.length}건(retry로 다시)` : ''}${config.limits.explainPerRun ? ` · 하루 ${config.limits.explainPerRun}건` : ' · 일정 꺼짐(npm run cli -- explain)'}` }];
 }
 
 const ICON: Record<Level, string> = { ok: '✅', warn: '⚠️ ', fail: '❌' };

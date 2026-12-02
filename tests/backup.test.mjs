@@ -38,6 +38,7 @@ test('backup on one machine and restore on another', () => {
   write(path.join(A.env.STATE_DIR, 'conversation-candidates', 'conv-00000000-0000-0000-0000-000000000000.json'), '{"status":"pending"}');
   write(path.join(A.env.STATE_DIR, 'relation-candidates', 'rel-00000000-0000-0000-0000-000000000000.json'), '{"status":"pending"}');
   write(path.join(A.env.STATE_DIR, 'schedule.json'), '{"reflect":"2026-11-27"}');
+  write(path.join(A.env.STATE_DIR, 'explain.json'), '{"failed":{}}');
   write(path.join(K, 'notes', 'dirty.md'), 'uncommitted');
 
   const b = cli(A, 'backup', '--out', archive);
@@ -57,6 +58,7 @@ test('backup on one machine and restore on another', () => {
   assert.ok(fs.existsSync(path.join(B.env.STATE_DIR, 'conversation-candidates', 'conv-00000000-0000-0000-0000-000000000000.json')));
   assert.ok(fs.existsSync(path.join(B.env.STATE_DIR, 'relation-candidates', 'rel-00000000-0000-0000-0000-000000000000.json')));
   assert.equal(fs.readFileSync(path.join(B.env.STATE_DIR, 'schedule.json'), 'utf8'), '{"reflect":"2026-11-27"}');
+  assert.equal(fs.readFileSync(path.join(B.env.STATE_DIR, 'explain.json'), 'utf8'), '{"failed":{}}', 'explainer backfill state travels with the backup');
   assert.match(r.stderr, /assets: 백업에도 원격에도 없음/);
 });
 
