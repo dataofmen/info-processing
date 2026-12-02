@@ -14,6 +14,7 @@ import { gitCommit, gitRevert, log, now, readDoc, readJson, stringifyDoc, walk, 
 import { LINK_RE, RELATION_TYPES, relationTarget, verifyAll } from '../verify.ts';
 import { DISTILL_VERSION } from '../distill.ts';
 import { dropCandidatesFor } from '../relations.ts';
+import { connectExplainer } from '../explain.ts';
 import type { AuditSummary } from '../audit.ts';
 import { distill, writeReduced } from './process.ts';
 
@@ -139,13 +140,20 @@ export function pruneEmptyTopics(): string[] {
   }
   if (!removed.length) return [];
   const dead = new Set(removed);
+  const explained = new Set<string>();
   for (const f of walk(kpath('notes'))) {
     const { data, body } = readDoc(f);
     if (!Array.isArray(data.topics) || !data.topics.some((t: unknown) => dead.has(String(t)))) continue;
+    // 해설 노트는 본문에서도 주제를 링크한다. 아래에서 연결을 통째로 다시 쓴다
+    if (data.type === 'explainer') {
+      for (const id of Array.isArray(data.sources) ? data.sources : []) explained.add(String(id));
+      continue;
+    }
     data.topics = data.topics.filter((t: unknown) => !dead.has(String(t)));
     if (!data.topics.length) delete data.topics;
     writeFile(f, stringifyDoc(data, body));
   }
+  for (const id of explained) connectExplainer(id);
   gitCommit(config.knowledgeDir, `redistill: 빈 주제 지도 ${removed.length}개 정리`);
   return removed;
 }

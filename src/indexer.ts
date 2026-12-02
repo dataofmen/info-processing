@@ -5,6 +5,8 @@ import { config } from './config.ts';
 import { embed } from './llm/runners.ts';
 import { ensureDir, hash, log, readDoc, walk } from './util.ts';
 import { LINK_RE, verifyAll } from './verify.ts';
+import { sectionText } from './distill.ts';
+import { EXPLAIN_SECTIONS } from './explain.ts';
 
 /**
  * index.db 는 파생물이다. 지우고 다시 만들어도 knowledge/ 만으로 100% 복원된다.
@@ -54,7 +56,8 @@ export async function buildIndex(opts: { embeddings?: boolean } = {}) {
     const { data, body } = readDoc(f);
     const type = typeOf(rel, data);
     const title = String(data.title || body.match(/^#\s+(.+)$/m)?.[1] || path.basename(f, '.md'));
-    const summary = type === 'source' ? (body.match(/## 요약\n([\s\S]*?)(?=\n## |$)/)?.[1] || '').trim() : type === 'topic' ? String(data.description || '') : '';
+    const summary =
+      type === 'source' ? (body.match(/## 요약\n([\s\S]*?)(?=\n## |$)/)?.[1] || '').trim() : type === 'topic' ? String(data.description || '') : type === 'explainer' ? sectionText(body, EXPLAIN_SECTIONS.summary).trim() : '';
     insDoc.run(
       rel,
       path.basename(f, '.md'),

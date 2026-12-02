@@ -38,6 +38,7 @@ Object.assign(process.env, {
   LLM_AUDIT_ORDER: 'ollama:auditor',
   LLM_REVIEW_ORDER: 'ollama:reviewer',
   REVIEW_ON_DISTILL: '0', // 전수 검수는 아래 전용 테스트에서만 켠다
+  EXPLAIN_TIERS: 'off', // 해설 노트는 tests/explain.test.mjs에서 본다(여기서는 모델 호출 수를 센다)
   MCP_TOKEN: '',
   NTFY_TOPIC: '',
 });

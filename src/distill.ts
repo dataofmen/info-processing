@@ -134,9 +134,9 @@ export function numbersNotInRaw(text: string, raw: string): string[] {
 }
 
 // ---------------- 문체·형식 규칙 ----------------
-const flat = (s: unknown) => String(s ?? '').replace(/\s+/g, ' ').trim();
+export const flat = (s: unknown) => String(s ?? '').replace(/\s+/g, ' ').trim();
 /** 노트에 쓸 때: [[...]]가 위키링크가 되지 않게, 줄 첫머리 #가 제목이 되지 않게 */
-const safe = (s: string) => s.replace(/\[\[/g, '[').replace(/\]\]/g, ']');
+export const safe = (s: string) => s.replace(/\[\[/g, '[').replace(/\]\]/g, ']');
 const para = (s: unknown) =>
   safe(String(s ?? ''))
     .split(/\n+/)
@@ -147,7 +147,7 @@ const para = (s: unknown) =>
 const SOURCE_REF = /(작성자|글쓴이|필자|저자|발표자)(는|가|의|도|에 따르면)|원문(은|에서|에 따르면|에는|이 |의 )|이 (글|영상|기사|논문|보고서|스레드|트윗|게시물|문서)(은|는|에서|의|이|에)|본문(에서|은|에는)/;
 const ENDING = /(니다|세요|해요|돼요|어요|아요|에요|예요|군요|네요|까요|나요|죠)[.!?…"')\]]*(?=\s|$)/g;
 /** 합니다체·해요체로 끝나는 문장이 있는가. "아니다"처럼 받침 ㅂ 없이 "니다"로 끝나는 평서형은 제외한다 */
-const polite = (text: string) =>
+export const polite = (text: string) =>
   [...text.matchAll(ENDING)].some((m) => {
     if (m[1] !== '니다') return true;
     const prev = text.charCodeAt(m.index! - 1) - 0xac00;
@@ -195,13 +195,13 @@ export function renderClaim(c: Claim, opts: { warn?: string } = {}): string {
     .join('\n\n');
 }
 
-const sectionText = (body: string, heading: string) => body.match(new RegExp(`(?:^|\\n)## ${heading}\\n([\\s\\S]*?)(?=\\n## |\\n---\\n|$)`))?.[1] || '';
+export const sectionText = (body: string, heading: string) => body.match(new RegExp(`(?:^|\\n)## ${heading}\\n([\\s\\S]*?)(?=\\n## |\\n---\\n|$)`))?.[1] || '';
 
-/** 노트 본문의 `## 근거`에서 인용 구절만 뽑는다(verify가 원문과 다시 대조한다) */
-export function evidenceQuotes(body: string): string[] {
+/** 노트 본문의 `## 근거`(해설 노트는 `## 근거와 사례`)에서 인용 구절만 뽑는다(verify가 원문과 다시 대조한다) */
+export function evidenceQuotes(body: string, heading = '근거'): string[] {
   const out: string[] = [];
   let cur: string[] = [];
-  for (const line of `${sectionText(body, '근거')}\n`.split('\n')) {
+  for (const line of `${sectionText(body, heading)}\n`.split('\n')) {
     if (/^>\s?/.test(line)) cur.push(line.replace(/^>\s?/, ''));
     else if (cur.length) {
       out.push(cur.join(' ').trim());

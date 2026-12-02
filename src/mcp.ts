@@ -18,9 +18,13 @@ const READ = { readOnlyHint: true, openWorldHint: false } as const;
 const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 
 const GUIDE = `개인 지식 저장소(knowledge). 공개 웹 글·PDF를 원문(raw) → 출처 노트(source) → 원자 노트(claim) → 주제 지도(topic)로 증류한다.
-읽는 순서: list_topics → get_note(주제) → 주제의 [[노트]] → 근거가 필요하면 get_source(원문).
-답할 때는 노트 이름과 원문 URL을 근거로 함께 밝힌다. 원자 노트는 AI가 증류한 것이므로 중요한 주장은 원문으로 확인한다.
+글 하나를 통째로 이해할 때는 해설 노트(explainer, 이름은 "<출처 id>.explainer")를 본다: 글의 줄거리·구조·핵심 개념을 풀어 쓴 노트이고, 그 글의 출처·원자 노트·주제·원문으로 가는 링크가 있다.
+읽는 순서: list_topics → get_note(주제) → 주제의 [[노트]] → 글 전체의 맥락은 get_note("<출처 id>.explainer") → 근거가 필요하면 get_source(원문).
+답할 때는 노트 이름과 원문 URL을 근거로 함께 밝힌다. 원자 노트와 해설 노트는 AI가 쓴 것이므로 중요한 주장은 원문으로 확인한다.
 수집: 사용자가 URL을 주며 저장·수집·클리핑을 요청하면 capture_url을 호출한다. URL 말고 덧붙인 말은 memo로, "깊게"·"!"·"자세히"는 deep=true로 넘긴다. 공개 웹 글·PDF만 받는다.`;
+
+/** search·list_recent에서 고를 수 있는 문서 종류 */
+export const DOC_TYPES = ['topic', 'claim', 'explainer', 'source', 'raw'] as const;
 
 /** MCP로 내보내는 도구 전부. 운영 화면 표시와 테스트가 이 목록을 쓴다 */
 export const TOOL_NAMES = ['search', 'get_note', 'get_source', 'list_topics', 'get_backlinks', 'list_recent', 'capture_url', 'promote', 'propose_conversation_knowledge', 'list_knowledge_candidates', 'get_knowledge_candidate', 'status'] as const;
@@ -31,15 +35,15 @@ export function buildServer() {
   s.registerTool(
     'search',
     { annotations: READ,
-      description: '지식 저장소 검색(전문 + 의미 검색 융합). 한국어·영어 모두 가능. types로 좁히기: topic, claim, source, raw',
-      inputSchema: { query: z.string(), types: z.array(z.enum(['topic', 'claim', 'source', 'raw'])).optional(), limit: z.number().int().min(1).max(50).optional() },
+      description: '지식 저장소 검색(전문 + 의미 검색 융합). 한국어·영어 모두 가능. types로 좁히기: topic, claim, explainer(해설 노트), source, raw',
+      inputSchema: { query: z.string(), types: z.array(z.enum(DOC_TYPES)).optional(), limit: z.number().int().min(1).max(50).optional() },
     },
     async ({ query, types, limit }) => text(await S.search(query, { types, limit })),
   );
 
   s.registerTool(
     'get_note',
-    { annotations: READ, description: '노트·주제·출처 노트 본문을 이름 또는 경로로 가져온다. 역링크와 나가는 링크 포함', inputSchema: { name: z.string() } },
+    { annotations: READ, description: '노트·주제·출처 노트·해설 노트 본문을 이름 또는 경로로 가져온다. 역링크와 나가는 링크 포함. 해설 노트의 이름은 "<출처 id>.explainer"', inputSchema: { name: z.string() } },
     async ({ name }) => {
       const d = S.getDoc(name);
       if (!d) return text(`없음: ${name}`);
@@ -61,7 +65,7 @@ export function buildServer() {
 
   s.registerTool(
     'get_backlinks',
-    { annotations: READ, description: '이 노트를 인용한 노트 목록', inputSchema: { name: z.string() } },
+    { annotations: READ, description: '이 노트를 인용한 노트 목록(type으로 종류를 알 수 있다. 원자 노트·출처 노트의 해설 노트도 여기에 나온다)', inputSchema: { name: z.string() } },
     async ({ name }) => {
       const d = S.getDoc(name);
       return text(d ? S.backlinks(d.path) : `없음: ${name}`);
@@ -70,7 +74,7 @@ export function buildServer() {
 
   s.registerTool(
     'list_recent',
-    { annotations: READ, description: '최근 수집·증류된 항목', inputSchema: { type: z.enum(['source', 'claim', 'topic', 'raw']).optional(), limit: z.number().int().max(100).optional() } },
+    { annotations: READ, description: '최근 수집·증류된 항목. type: source(기본) · claim · explainer(해설 노트) · topic · raw', inputSchema: { type: z.enum(DOC_TYPES).optional(), limit: z.number().int().max(100).optional() } },
     async ({ type, limit }) => text(S.recent([type || 'source'], limit || 20)),
   );
 
@@ -113,7 +117,7 @@ export function buildServer() {
   // 승인·거절 도구는 두지 않는다. 승인은 사람이 tailnet 전용 웹 UI(/ops/candidates)에서만 한다.
   // MCP를 부르는 쪽은 AI이고, 읽은 웹페이지의 프롬프트 인젝션으로 스스로 제안하고 스스로 승인할 수 있기 때문이다.
 
-  s.registerTool('status', { annotations: READ, description: '파이프라인 상태(대기열·색인)', inputSchema: {} }, async () => text({ queue: Q.counts(), index: S.stats() }));
+  s.registerTool('status', { annotations: READ, description: '파이프라인 상태(대기열, 색인의 종류별 문서 수: topic·claim·explainer·source·raw)', inputSchema: {} }, async () => text({ queue: Q.counts(), index: S.stats() }));
 
   return s;
 }

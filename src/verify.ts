@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { config, kpath } from './config.ts';
 import { readDoc, walk } from './util.ts';
 import { checkClaimNote } from './distill.ts';
+import { checkExplainerNote } from './explain.ts';
 
 export const LINK_RE = /\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]*))?\]\]/g;
 export const linksOf = (body: string) => [...body.matchAll(LINK_RE)].map((m) => m[1].trim());
@@ -56,9 +57,14 @@ export function verifyAll(opts: { only?: string[] } = {}): string[] {
     if (!data.title) problems.push(`title 누락: ${rel}`);
     const links = linksOf(body);
     for (const l of links) if (!names.has(l)) problems.push(`깨진 링크: ${rel} → [[${l}]]`);
-    if (data.type === 'claim') {
+    if (data.type === 'claim' || data.type === 'explainer') {
       if (!Array.isArray(data.sources) || !data.sources.length) problems.push(`출처 누락: ${rel}`);
       else for (const s of data.sources) if (!links.includes(s)) problems.push(`출처 링크 누락: ${rel} (${s})`);
+    }
+    // 해설 노트(D26): 요약이 있고, 근거 인용이 원문에 있고, 속성에 적은 원자 노트·주제·원문을 본문에서도 링크해야 한다
+    if (data.type === 'explainer') for (const p of checkExplainerNote(data, body, links)) problems.push(`${p}: ${rel}`);
+    if (data.type === 'source' && data.explainer && !links.includes(String(data.explainer))) problems.push(`해설 링크 누락: ${rel} (${data.explainer})`);
+    if (data.type === 'claim') {
       // 2판 원자 노트: 맥락이 있고, 근거 인용이 실제로 원문에 있어야 한다
       for (const p of checkClaimNote(data, body)) problems.push(`${p}: ${rel}`);
       for (const key of RELATION_TYPES) {

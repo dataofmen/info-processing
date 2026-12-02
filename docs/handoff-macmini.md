@@ -110,6 +110,11 @@ npm run cli -- doctor
   2. `.env`에 `PIPELINE_ROLE=production`이 없으면 `serve`·`setup.sh`·`deploy.sh`가 거부한다.
   3. 개발용 `.env` 예시 파일은 만들지 않는다. 2번이 같은 실수를 코드에서 막으므로 README "개발용 기기"에 설정 안내만 둔다.
 
+- **해설 노트**(2026-12-02, PLAN D26). 코드가 반영되면 새로 수집하는 깊게·가볍게 등급 글부터 해설 노트가 함께 생긴다. 정해야 할 것 두 가지:
+  1. 기존 출처(2026-12-02 기준 421건)에 채울지. 채우려면 `.env`에 `EXPLAIN_PER_RUN=20`처럼 하루 분량을 적는다(09:00). 출처 하나에 모델 호출 2번(해설 + 검수)이 든다. 먼저 `npm run cli -- explain --limit 3`으로 몇 건을 보고 정한다. 채우기 전에 knowledge에 태그를 남긴다(`git -C data/knowledge tag pre-explainers`).
+  2. 가볍게 등급에도 만들지. 가볍게 등급은 지금까지 Claude를 쓰지 않았는데, 해설 검수(기본 `claude,codex`)가 글마다 한 번 든다. 부담되면 `EXPLAIN_TIERS=deep`.
+  - 운영 knowledge 저장소의 `AGENTS.md`는 이미 있는 파일이라 자동으로 바뀌지 않는다. 해설 노트 줄(README "해설 노트")을 사람이 한 번 넣는다.
+
 ## 5. 확인 못 한 것
 - Grok 커넥터 실제 등록(Funnel 8443 포트, 주소 끝 토큰 방식은 xAI 문서에 없음)과 Grok에서 `capture_url` → 수집 → 증류까지의 전체 흐름
 - 맥미니에서의 실제 수집(X 로그인은 됨, 실제 글 수집은 아직), PDF 수집, Imgur 업로드

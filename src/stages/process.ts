@@ -6,6 +6,8 @@ import { LimitError, ask } from '../llm/runners.ts';
 import { gitCommit, gitRevert, wikiAlias, log, now, readDoc, slugify, stringifyDoc, writeFile } from '../util.ts';
 import { verifyAll } from '../verify.ts';
 import { judgeNotes, splitSentences } from '../audit.ts';
+import { connectExplainer, explainerExists, explainerRel, writeExplainer, type Explained } from '../explain.ts';
+import { explain } from './explain.ts';
 import { DISTILL_VERSION, MAX_QUOTE, evidenceInRaw, forLlm, lintClaim, mainLength, maxClaims, normalizeClaim, numbersNotInRaw, renderClaim, splitForLlm, type Claim, type Quote } from '../distill.ts';
 
 function selfFile(name: string) {
@@ -357,7 +359,10 @@ function uniqueNotePath(title: string) {
   return { name, file: kpath('notes', `${name}.md`) };
 }
 
-/** 증류 결과를 원자 노트와 출처 노트로 쓴다. 쓴 파일의 상대 경로를 돌려준다(첫 claims.length개가 원자 노트) */
+/**
+ * 증류 결과를 원자 노트와 출처 노트로 쓴다. 쓴 파일의 상대 경로를 돌려준다(첫 claims.length개가 원자 노트).
+ * 이미 해설 노트가 있는 출처면 바뀐 원자 노트에 맞춰 연결을 다시 맞춘다(D26). 새 해설은 `addExplainer`가 따로 보탠다.
+ */
 export function writeReduced(item: { id: string; tier?: Q.Tier; memo?: string; raw?: string }, raw: { data: any }, r: Reduced, provider: string): string[] {
   const pdf = isPdf(raw.data);
   const title = pdf && r.title ? String(r.title).trim().slice(0, 200) : String(raw.data.title);
@@ -415,7 +420,44 @@ export function writeReduced(item: { id: string; tier?: Q.Tier; memo?: string; r
     ),
   );
   written.push(`notes/sources/${item.id}.md`);
+  for (const w of connectExplainer(item.id)) if (!written.includes(w)) written.push(w);
   return written;
+}
+
+/**
+ * 이미 쓰고 검증한 증류 결과(written)에 해설 노트를 보탠다. 해설은 덤이다: 쓰다가 실패하거나 검증에 걸리면
+ * 해설 노트와 그 링크만 쓰기 전으로 되돌리고 undefined를 돌려준다(증류 결과는 그대로 커밋된다).
+ */
+export function addExplainer(id: string, written: string[], explained: { value: Explained; provider: string }, check = (files: string[]) => verifyAll({ only: files })): string[] | undefined {
+  // 해설 쓰기가 건드리는 파일은 해설 노트와 이 출처의 출처 노트·원자 노트(모두 written에 있다)뿐이다
+  const before = new Map([...new Set([...written, explainerRel(id)])].map((rel) => [kpath(rel), fs.existsSync(kpath(rel)) ? fs.readFileSync(kpath(rel), 'utf8') : null]));
+  try {
+    const more = writeExplainer(id, explained.value, explained.provider);
+    const problems = check(more);
+    if (problems.length) throw new Error(`verify 실패: ${problems.slice(0, 3).join(' / ')}`);
+    return more;
+  } catch (e: any) {
+    for (const [file, was] of before) {
+      if (was === null) fs.rmSync(file, { force: true });
+      else if (fs.readFileSync(file, 'utf8') !== was) writeFile(file, was);
+    }
+    log(`explain ${id}: 해설 노트를 쓰지 못해 증류 결과만 씁니다(나중에 explain으로 채움) —`, String(e.message).slice(0, 160));
+    return undefined;
+  }
+}
+
+/**
+ * 새로 증류한 글의 해설을 받는다. 해설은 덤이다: 실패하거나 사용량 제한에 걸려도 증류 결과는 그대로 쓰고,
+ * 해설이 없는 출처로 남아 `explain`(백필)이 나중에 채운다. 이미 해설 노트가 있으면(등급을 올려 다시 증류) 새로 받지 않는다.
+ */
+async function tryExplain(item: Q.Item, raw: { data: any; body: string }, r: Reduced) {
+  if (!item.tier || !(config.limits.explainTiers as string[]).includes(item.tier) || explainerExists(item.id)) return undefined;
+  try {
+    return await explain({ ...raw.data, memo: item.memo }, raw.body, { claims: r.claims.map((c) => c.title), deep: item.tier === 'deep' });
+  } catch (e: any) {
+    log(`explain ${item.id}: 해설 노트 없이 씁니다(나중에 explain으로 채움) —`, e instanceof LimitError ? '사용량 제한' : String(e.message).slice(0, 160));
+    return undefined;
+  }
 }
 
 export async function runProcess() {
@@ -443,19 +485,24 @@ export async function runProcess() {
         item.tier = 'light';
         log(`reduce ${item.id}: 뽑을 주장 없음 → light (${r.value.no_claims_reason || '이유 없음'})`);
       }
-      const written = writeReduced(item, raw, r.value, r.provider);
-      const problems = verifyAll({ only: written });
-      if (problems.length) {
+      let explained = await tryExplain(item, raw, r.value);
+      try {
+        const written = writeReduced(item, raw, r.value, r.provider);
+        const problems = verifyAll({ only: written });
+        if (problems.length) throw new Error(`verify 실패(되돌림): ${problems.slice(0, 3).join(' / ')}`);
+        if (explained && !addExplainer(item.id, written, explained)) explained = undefined;
+      } catch (e) {
+        // 쓰다 만 파일이 다음 글의 커밋에 섞여 들어가지 않게 한다
         gitRevert(config.knowledgeDir);
-        throw new Error(`verify 실패(되돌림): ${problems.slice(0, 3).join(' / ')}`);
+        throw e;
       }
-      gitCommit(config.knowledgeDir, `reduce(${r.provider}): ${item.id} [${item.tier}] +${r.value.claims.length} notes`);
+      gitCommit(config.knowledgeDir, `reduce(${r.provider}): ${item.id} [${item.tier}] +${r.value.claims.length} notes${explained ? ` +explainer(${explained.provider})` : ''}`);
       if (r.value.dropped || r.value.lint.length) log(`reduce ${item.id}: 근거 없는 주장 ${r.value.dropped}건 버림 · 형식 주의 ${r.value.lint.length}건`);
       // 새로 증류한 claim만 관계 제안 대상이다(주제에 엮인 뒤 relate 단계가 본다). 기존 claim은 소급하지 않는다
       Object.assign(item, { status: 'reduced', waiting_stage: undefined, error: undefined, relations: r.value.claims.length ? 'pending' : undefined });
       Q.save(item);
       done++;
-      log(`reduce ${item.id} → ${r.value.claims.length}개 노트 (${r.provider})`);
+      log(`reduce ${item.id} → ${r.value.claims.length}개 노트 (${r.provider})${explained ? ` · 해설 노트 (${explained.provider})` : ''}`);
     } catch (e: any) {
       if (e instanceof LimitError) {
         Object.assign(item, { status: 'waiting', waiting_stage: item.status === 'waiting' ? item.waiting_stage : item.status, error: e.message });
