@@ -29,6 +29,7 @@ await new Promise((r) => ollama.listen(0, '127.0.0.1', r));
 
 Object.assign(process.env, {
   STATE_DIR: path.join(root, 'state'),
+  QUEUE_DIR: path.join(root, 'state', 'queue'),
   KNOWLEDGE_DIR: path.join(root, 'knowledge'),
   ASSETS_DIR: path.join(root, 'assets'),
   INDEX_DB: path.join(root, 'index.db'),
@@ -55,7 +56,7 @@ const Q = await import('../src/queue.ts');
 const E = await import('../src/explain.ts');
 const EX = await import('../src/stages/explain.ts');
 const RD = await import('../src/stages/redistill.ts');
-const { runProcess } = await import('../src/stages/process.ts');
+const { runProcess, addExplainer } = await import('../src/stages/process.ts');
 const { runReflect } = await import('../src/stages/reflect.ts');
 const { buildIndex } = await import('../src/indexer.ts');
 const S = await import('../src/query.ts');
@@ -177,6 +178,10 @@ test('model output is cleaned before it becomes a note: no list marks, no wikili
   assert.equal(E.reviewSentences(after).length, 5);
   assert.ok(sentences.includes('실패 유형: 출력이 틀리는 방식을 나눈 갈래다.'), 'a concept sentence is shown with its term');
   assert.ok(!sentences.some((s) => /추정|모아 볼 만하다|분류가 먼저인/.test(s)));
+  // 。로 끝난 표시 없는 문장이 뒤의 (추정) 문장에 묻어 검수를 건너뛰지 않는다
+  const mixed = E.normalizeExplained(explained({ concepts: [{ term: '수율', text: '이 방법은 수율을 크게 늘린다。 그래서 결과가 설명될 수 있다(추정).' }] }));
+  assert.ok(E.reviewSentences(mixed).includes('수율: 이 방법은 수율을 크게 늘린다。'));
+  assert.equal(E.cutSentences(mixed, new Set([4])).concepts[0].text, '그래서 결과가 설명될 수 있다(추정).', 'the unmarked sentence can be cut, the marked one stays');
 });
 
 let deepId, deepClaim;
@@ -238,6 +243,33 @@ test('a light source gets an explainer too; EXPLAIN_TIERS narrows or turns it of
     config.limits.explainTiers = ['deep', 'light'];
   }
   assert.deepEqual(verifyAll(), []);
+});
+
+test('a passage is checked in the form it is written in the note: one that would not read back is dropped, not written', async () => {
+  // [[이름]](주소)는 노트에 쓰면 [이름](주소)가 되어 verify가 원문에서 찾지 못한다. 쓰기 전에 걸러야 증류가 실패하지 않는다
+  const passage = 'Use [[Mercury]](https://example.com/m) for this result.';
+  const id = enqueue('light', `${RAW}\n\n${passage}\n\n${'가나다라마바사 아자차카타파하. '.repeat(80)}`);
+  replies = [reduced([]), explained({ evidence: [{ quote: passage, gloss: '링크가 든 대목이다.' }, { quote: GOOD, gloss: '분류가 먼저인 이유를 밝힌 대목이다.' }] })];
+  assert.equal(await runProcess(), 1);
+  assert.equal(Q.get(id).status, 'reduced');
+  const ex = explainerOf(id);
+  assert.ok(ex.body.includes(`> ${GOOD}`) && !ex.body.includes('Mercury'), 'the ordinary passage is kept, the other one is dropped');
+  assert.deepEqual(verifyAll(), []);
+  assert.equal(git('status', '--porcelain'), '');
+});
+
+test('an explainer that cannot be written or fails verify is undone alone; the distilled notes stay as they were', async () => {
+  const title = '해설을 되돌려도 주장은 그대로 남는다';
+  const id = await oldSource(title);
+  const files = [`notes/${title}.md`, `notes/sources/${id}.md`];
+  const value = E.normalizeExplained(explained({ evidence: [{ quote: GOOD }] }));
+  assert.equal(addExplainer(id, files, { value, provider: 'ollama' }, () => ['가짜 검증 문제']), undefined);
+  assert.ok(!E.explainerExists(id));
+  assert.equal(git('status', '--porcelain'), '', 'the explainer and the links to it are gone, nothing else changed');
+  const more = addExplainer(id, files, { value, provider: 'ollama' });
+  assert.deepEqual([...more].sort(), [...files, E.explainerRel(id)].sort());
+  assert.deepEqual(verifyAll(), []);
+  commit('explainer added in test');
 });
 
 let missedId, missedClaim;
@@ -354,13 +386,14 @@ test('backfill writes explainers for sources that have none, one commit per sour
   assert.ok(read(`notes/${missedClaim}.md`).includes(`· 해설: [[${missedId}.explainer|해설 노트]]`));
   assert.ok(!EX.explainTargets().pending.includes(missedId));
 
+  const end = EX.closeExplainRun(r);
+  assert.match(end.line, /해설 노트 1건/);
+  assert.deepEqual(EX.explainStatus().runs.at(-1).verify, [0, 0], 'the run is recorded with the verify count before and after');
+
   assert.equal((await EX.runExplain({ ids: [missedId] })).done, 0, 'an existing explainer is not rewritten');
   replies = [explained({ summary: ['다시 쓴 해설의 요약 문장이다.'] })];
   assert.equal((await EX.runExplain({ ids: [missedId], force: true })).done, 1);
   assert.ok(explainerOf(missedId).body.includes('다시 쓴 해설의 요약 문장이다.') && explainerOf(missedId).body.includes(`[[${TOPIC}]]`), '--force rewrites it and keeps the links');
-  const end = EX.closeExplainRun(r);
-  assert.match(end.line, /해설 노트 1건/);
-  assert.deepEqual(EX.explainStatus().runs.at(-1).verify, [0, 0], 'the run is recorded with the verify count before and after');
   assert.deepEqual(verifyAll(), []);
   assert.equal(git('status', '--porcelain'), '');
 });
@@ -544,7 +577,8 @@ test('explainers are indexed as their own type and served by search, get_note, g
     assert.deepEqual(schema('list_recent').type.enum, [...DOC_TYPES]);
     const recent = await tool('list_recent', { type: 'explainer', limit: 50 });
     assert.ok(recent.length === count && recent.every((r) => r.type === 'explainer'));
-    assert.ok((await tool('search', { query: '자동 채점기', types: ['explainer'] })).every((h) => h.type === 'explainer'));
+    const found = await tool('search', { query: '자동 채점기', types: ['explainer'] });
+    assert.ok(found.length && found.every((h) => h.type === 'explainer'));
     const note = await tool('get_note', { name });
     assert.equal(note.type, 'explainer');
     assert.deepEqual(note.frontmatter.sources, [deepId]);

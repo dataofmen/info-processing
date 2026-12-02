@@ -90,7 +90,7 @@ export const config = {
     /** 해설 노트(D26)를 만드는 등급. deep·light 가운데 고른다(EXPLAIN_TIERS=off면 만들지 않는다) */
     explainTiers: list(env.EXPLAIN_TIERS, 'deep,light').filter((t) => t === 'deep' || t === 'light'),
     /** 일정으로 하루에 해설 노트를 채울 기존 출처 수. 0이면 일정으로는 돌리지 않는다(명령으로만) */
-    explainPerRun: Math.max(0, Number(env.EXPLAIN_PER_RUN || 0)),
+    explainPerRun: Math.max(0, Number(env.EXPLAIN_PER_RUN) || 0),
     /** 해설 채우기 한 번이 잠금을 쥐는 최대 시간(분) */
     explainMinutes: Math.max(1, Number(env.EXPLAIN_MINUTES || 45)),
     /** 검수에서 지워야 할 문장이 이 비율을 넘으면(2문장 이상) 그 해설은 쓰지 않는다 */

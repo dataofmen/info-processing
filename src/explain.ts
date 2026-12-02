@@ -90,7 +90,8 @@ export function normalizeExplained(v: any, caps: Caps = FIRST_CAPS): Explained {
       .filter((c) => c.term && c.text)
       .slice(0, caps.concepts),
     evidence: arr(v?.evidence)
-      .map((q) => ({ text: flat(typeof q === 'string' ? q : q?.quote ?? q?.text).slice(0, MAX_QUOTE), gloss: line(typeof q === 'string' ? '' : q?.gloss) || undefined }))
+      // 노트에 쓰일 꼴(safe)로 맞춰 둔다. 쓰기 전 대조와 verify가 같은 글자를 보게 된다
+      .map((q) => ({ text: safe(flat(typeof q === 'string' ? q : q?.quote ?? q?.text).slice(0, MAX_QUOTE)), gloss: line(typeof q === 'string' ? '' : q?.gloss) || undefined }))
       .filter((q) => q.text),
     implications: arr(v?.implications).map((s) => guessInside(line(s))).filter(Boolean).slice(0, caps.implications),
     dropped: 0,
@@ -120,7 +121,10 @@ export function lintExplained(e: Explained): string[] {
 function mapSentences(e: Explained, keep: (shown: string, n: number) => boolean): Explained {
   let n = 0;
   const pass = (text: string, of = '') =>
-    splitSentences(text)
+    text
+      // 。로 끝난 문장도 따로 본다(표시 없는 문장이 뒤의 (추정) 문장에 묻어 검수를 건너뛰지 않게)
+      .split(/(?<=。)\s*/)
+      .flatMap(splitSentences)
       .filter((s) => GUESS.test(s) || keep(of ? `${of}: ${s}` : s, n++))
       .join(' ');
   return {

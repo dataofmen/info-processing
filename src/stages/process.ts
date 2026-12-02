@@ -6,7 +6,7 @@ import { LimitError, ask } from '../llm/runners.ts';
 import { gitCommit, gitRevert, wikiAlias, log, now, readDoc, slugify, stringifyDoc, writeFile } from '../util.ts';
 import { verifyAll } from '../verify.ts';
 import { judgeNotes, splitSentences } from '../audit.ts';
-import { connectExplainer, explainerExists, writeExplainer, type Explained } from '../explain.ts';
+import { connectExplainer, explainerExists, explainerRel, writeExplainer, type Explained } from '../explain.ts';
 import { explain } from './explain.ts';
 import { DISTILL_VERSION, MAX_QUOTE, evidenceInRaw, forLlm, lintClaim, mainLength, maxClaims, normalizeClaim, numbersNotInRaw, renderClaim, splitForLlm, type Claim, type Quote } from '../distill.ts';
 
@@ -361,9 +361,9 @@ function uniqueNotePath(title: string) {
 
 /**
  * 증류 결과를 원자 노트와 출처 노트로 쓴다. 쓴 파일의 상대 경로를 돌려준다(첫 claims.length개가 원자 노트).
- * 해설(explained)을 함께 받으면 해설 노트도 쓰고, 이미 해설 노트가 있는 출처면 바뀐 원자 노트에 맞춰 연결을 다시 맞춘다(D26).
+ * 이미 해설 노트가 있는 출처면 바뀐 원자 노트에 맞춰 연결을 다시 맞춘다(D26). 새 해설은 `addExplainer`가 따로 보탠다.
  */
-export function writeReduced(item: { id: string; tier?: Q.Tier; memo?: string; raw?: string }, raw: { data: any }, r: Reduced, provider: string, explained?: { value: Explained; provider: string }): string[] {
+export function writeReduced(item: { id: string; tier?: Q.Tier; memo?: string; raw?: string }, raw: { data: any }, r: Reduced, provider: string): string[] {
   const pdf = isPdf(raw.data);
   const title = pdf && r.title ? String(r.title).trim().slice(0, 200) : String(raw.data.title);
   const claimNames: string[] = [];
@@ -420,8 +420,30 @@ export function writeReduced(item: { id: string; tier?: Q.Tier; memo?: string; r
     ),
   );
   written.push(`notes/sources/${item.id}.md`);
-  for (const w of explained ? writeExplainer(item.id, explained.value, explained.provider) : connectExplainer(item.id)) if (!written.includes(w)) written.push(w);
+  for (const w of connectExplainer(item.id)) if (!written.includes(w)) written.push(w);
   return written;
+}
+
+/**
+ * 이미 쓰고 검증한 증류 결과(written)에 해설 노트를 보탠다. 해설은 덤이다: 쓰다가 실패하거나 검증에 걸리면
+ * 해설 노트와 그 링크만 쓰기 전으로 되돌리고 undefined를 돌려준다(증류 결과는 그대로 커밋된다).
+ */
+export function addExplainer(id: string, written: string[], explained: { value: Explained; provider: string }, check = (files: string[]) => verifyAll({ only: files })): string[] | undefined {
+  // 해설 쓰기가 건드리는 파일은 해설 노트와 이 출처의 출처 노트·원자 노트(모두 written에 있다)뿐이다
+  const before = new Map([...new Set([...written, explainerRel(id)])].map((rel) => [kpath(rel), fs.existsSync(kpath(rel)) ? fs.readFileSync(kpath(rel), 'utf8') : null]));
+  try {
+    const more = writeExplainer(id, explained.value, explained.provider);
+    const problems = check(more);
+    if (problems.length) throw new Error(`verify 실패: ${problems.slice(0, 3).join(' / ')}`);
+    return more;
+  } catch (e: any) {
+    for (const [file, was] of before) {
+      if (was === null) fs.rmSync(file, { force: true });
+      else if (fs.readFileSync(file, 'utf8') !== was) writeFile(file, was);
+    }
+    log(`explain ${id}: 해설 노트를 쓰지 못해 증류 결과만 씁니다(나중에 explain으로 채움) —`, String(e.message).slice(0, 160));
+    return undefined;
+  }
 }
 
 /**
@@ -463,12 +485,16 @@ export async function runProcess() {
         item.tier = 'light';
         log(`reduce ${item.id}: 뽑을 주장 없음 → light (${r.value.no_claims_reason || '이유 없음'})`);
       }
-      const explained = await tryExplain(item, raw, r.value);
-      const written = writeReduced(item, raw, r.value, r.provider, explained);
-      const problems = verifyAll({ only: written });
-      if (problems.length) {
+      let explained = await tryExplain(item, raw, r.value);
+      try {
+        const written = writeReduced(item, raw, r.value, r.provider);
+        const problems = verifyAll({ only: written });
+        if (problems.length) throw new Error(`verify 실패(되돌림): ${problems.slice(0, 3).join(' / ')}`);
+        if (explained && !addExplainer(item.id, written, explained)) explained = undefined;
+      } catch (e) {
+        // 쓰다 만 파일이 다음 글의 커밋에 섞여 들어가지 않게 한다
         gitRevert(config.knowledgeDir);
-        throw new Error(`verify 실패(되돌림): ${problems.slice(0, 3).join(' / ')}`);
+        throw e;
       }
       gitCommit(config.knowledgeDir, `reduce(${r.provider}): ${item.id} [${item.tier}] +${r.value.claims.length} notes${explained ? ` +explainer(${explained.provider})` : ''}`);
       if (r.value.dropped || r.value.lint.length) log(`reduce ${item.id}: 근거 없는 주장 ${r.value.dropped}건 버림 · 형식 주의 ${r.value.lint.length}건`);
