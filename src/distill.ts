@@ -154,6 +154,8 @@ export const polite = (text: string) =>
     return prev >= 0 && prev < 11172 && prev % 28 === 17;
   });
 
+export const isClaimSentence = (title: string) => title.endsWith('다') && !polite(title);
+
 /** LLM이 준 주장 하나를 다듬는다. 제목·본문이 없으면 null */
 export function normalizeClaim(c: any): Claim | null {
   const title = safe(flat(c?.title)).replace(/[.。]+$/, '');
@@ -171,7 +173,7 @@ export function normalizeClaim(c: any): Claim | null {
 export function lintClaim(c: Claim): string[] {
   const out: string[] = [];
   if (c.title.length < 12 || c.title.length > 60) out.push('title은 12~60자');
-  if (polite(c.title)) out.push('title은 평서체(…다)');
+  if (!isClaimSentence(c.title)) out.push('title은 평서체(…다)');
   if (SOURCE_REF.test(c.body)) out.push('body가 글·작성자를 가리킴(그 내용은 context로)');
   if ([c.body, c.context, ...c.limits].some(polite)) out.push('평서체(…다)로 쓸 것');
   if (c.context.length < 15) out.push('context 누락');

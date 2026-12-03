@@ -194,6 +194,9 @@ async function redistillOne(id: string) {
   });
   // strict: 긴 글의 뒷구간이 실패하면 앞 구간만으로 옛 노트를 바꾸지 않는다
   const r = await distill({ ...raw.data, memo }, raw.body, true, config.llm.redistill, true);
+  if (old.length && !r.value.claims.length && r.value.review?.cut_claims) {
+    throw new Error(`재검수 뒤 대체할 주장이 남지 않아 기존 노트 ${old.length}개를 보존함`);
+  }
   let gone: string[] = [];
   try {
     for (const n of old) fs.rmSync(kpath('notes', `${n}.md`));
