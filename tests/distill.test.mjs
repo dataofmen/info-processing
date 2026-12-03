@@ -569,6 +569,8 @@ test('before a note is written another model checks every sentence; flagged ones
     assert.equal(await runProcess(), 1);
     assert.equal(prompts.length, 4, 'distill, check, rewrite, check again');
     assert.match(prompts[2], /비용이 절반으로 준다는 말은 원문에 없다/, 'the rewrite is told what was wrong');
+    assert.ok(prompts[2].includes(claim().quotes[0].text) && prompts[2].includes(claim().context) && prompts[2].includes(claim().limits[0]),
+      'the writer sees the evidence and limitations that will accompany the repaired title');
     assert.deepEqual(sourceOf(id).data.claims, ['실패 유형을 먼저 분류해야 개선 방향이 보인다'], 'a claim whose title stays unsupported is not written');
     const note = readDoc(path.join(K, 'notes/실패 유형을 먼저 분류해야 개선 방향이 보인다.md'));
     assert.equal(note.data.reviewed, 'ollama:reviewer');
