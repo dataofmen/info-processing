@@ -141,6 +141,7 @@ test('style rules: the claim body stands alone and is written in plain form', ()
   assert.match(D.lintClaim(D.normalizeClaim(claim({ limits: ['작은 팀에서만 통해요'] }))).join(), /평서체/);
   assert.match(D.lintClaim(D.normalizeClaim(claim({ context: '' }))).join(), /context/);
   assert.match(D.lintClaim(D.normalizeClaim(claim({ title: '평가' }))).join(), /title/);
+  assert.match(D.lintClaim(claim({ title: 'AI 신뢰도와 비판적 사고 노력 감소의 상관관계' })).join(), /평서체/);
   assert.equal(D.normalizeClaim({ title: '제목만 있다' }), null);
 });
 
@@ -411,7 +412,7 @@ test('when everything is redistilled and woven back, empty topic maps are remove
 
 // ---------------- 증거와 자동 멈춤(D25) ----------------
 const GOOD = '실패 유형을 분류하지 않으면 개선할 방향을 알 수 없다';
-const verdicts = (...rows) => ({ notes: [{ note: 1, sentences: rows.map((r, i) => ({ n: i + 1, ...r })) }] });
+const verdicts = (...rows) => ({ notes: [{ note: 1, sentences: rows.map((r, i) => ({ n: i + 1, ...(i === 0 && { scope: 'match' }), ...r })) }] });
 
 test('an independent check judges every sentence and believes support only when its quote is in the raw text', async () => {
   const id = enqueue(RAW + pad(1200));
@@ -429,6 +430,9 @@ test('an independent check judges every sentence and believes support only when 
   replies = [verdicts({ supported: true, quote: GOOD }, { supported: true, quote: '검수자가 지어낸 근거 구절이다' }, { supported: true, quote: '출력 100개를 직접 읽어야 한다' })];
   const b = await A.auditSource(id);
   assert.deepEqual({ unsupported: b.unsupported.length, unverified: b.unverified }, { unsupported: 0, unverified: 1 }, 'a "supported" verdict with a made-up quote is not counted as support');
+
+  replies = [verdicts({ supported: true, quote: GOOD, scope: undefined }, { supported: true, quote: GOOD }, { supported: true, quote: GOOD })];
+  assert.equal((await A.auditSource(id)).unverified, 1, 'a matching quote alone cannot certify the scope of a title');
 
   replies = [verdicts({ supported: true, quote: GOOD }, { supported: true, quote: GOOD })];
   await assert.rejects(A.auditSource(id), /판정 누락/, 'a reply that skips a sentence is rejected');
@@ -499,12 +503,56 @@ test('redistill stops itself on bad evidence and stays stopped until asked', asy
   assert.deepEqual(verifyAll(), []);
 });
 
+test('a topic label is rewritten even when its evidence passes review', async () => {
+  const noun = '실패 유형 분류와 평가 개선의 상관관계';
+  const candidate = reduced([claim({ title: noun })]);
+  const ok = { supported: true, quote: GOOD };
+  const fixed = '실패를 먼저 분류하면 개선할 방향이 드러난다';
+  const id = enqueue(RAW + pad(1200));
+  const previous = config.limits.reviewOnDistill;
+  config.limits.reviewOnDistill = true;
+  try {
+    replies = [candidate, candidate, verdicts(ok, ok, ok),
+      { claims: [{ note: 1, title: fixed, body: claim().body }] }, verdicts(ok, ok, ok)];
+    assert.equal(await runProcess(), 1);
+    assert.deepEqual(sourceOf(id).data.claims, [fixed]);
+    assert.equal(readDoc(path.join(K, `notes/${fixed}.md`)).data.reviewed, 'ollama:reviewer');
+    assert.ok(!exists(`notes/${noun}.md`));
+  } finally {
+    config.limits.reviewOnDistill = previous;
+  }
+});
+
+test('repair errors leave rejected claims unpublished and the source available for retry', async () => {
+  const rejected = '한 사례로 모든 팀의 결과를 예측할 수 있다';
+  const ok = { supported: true, quote: GOOD, scope: 'match' };
+  const initial = verdicts({ supported: false, reason: '모든 팀으로 일반화했다' }, ok, ok);
+  const candidate = reduced([claim({ title: rejected })]);
+  const previous = config.limits.reviewOnDistill;
+  config.limits.reviewOnDistill = true;
+  try {
+    for (const failure of [
+      [{ claims: [{ note: 1, title: rejected }] }],
+      [{ claims: [{ note: 1, title: '팀별 실패 분류와 평가 결과의 상관관계', body: claim().body }] }],
+      [{ claims: [{ note: 1, title: claim().title, body: claim().body }] }, { broken: true }],
+    ]) {
+      const id = enqueue(RAW + pad(1200));
+      replies = [candidate, initial, ...failure];
+      assert.equal(await runProcess(), 0);
+      assert.equal(Q.all().find((item) => item.id === id).status, 'failed');
+      assert.ok(!exists(`notes/${rejected}.md`) && !exists(`notes/sources/${id}.md`));
+    }
+  } finally {
+    config.limits.reviewOnDistill = previous;
+  }
+});
+
 test('before a note is written another model checks every sentence; flagged ones are rewritten once, then cut', async () => {
   config.limits.reviewOnDistill = true;
   try {
     const id = enqueue(RAW + pad(1200));
     prompts.length = 0;
-    const ok = { supported: true, quote: GOOD };
+    const ok = { supported: true, quote: GOOD, scope: 'match' };
     replies = [
       // 증류: 주장 둘
       reduced([
@@ -512,7 +560,7 @@ test('before a note is written another model checks every sentence; flagged ones
         claim({ title: '모든 팀은 반드시 출력을 전부 읽어야만 한다', body: '출력 100개를 직접 읽어야 한다. 자동 채점기는 그 뒤에 만든다.' }),
       ]),
       // 검수: 첫 주장의 둘째 문장과 둘째 주장의 제목을 지적
-      { notes: [{ note: 1, sentences: [{ n: 1, ...ok }, { n: 2, ...ok }, { n: 3, supported: false, reason: '비용이 절반으로 준다는 말은 원문에 없다' }] }, { note: 2, sentences: [{ n: 1, supported: false, reason: '원문은 모든 팀에 강제하지 않는다' }, { n: 2, ...ok }, { n: 3, ...ok }] }] },
+      { notes: [{ note: 1, sentences: [{ n: 1, ...ok }, { n: 2, ...ok }, { n: 3, supported: false, reason: '비용이 절반으로 준다는 말은 원문에 없다' }] }, { note: 2, sentences: [{ n: 1, supported: true, quote: GOOD, scope: 'broader', reason: '원문은 모든 팀에 강제하지 않는다' }, { n: 2, ...ok }, { n: 3, ...ok }] }] },
       // 고쳐 쓰기
       { claims: [{ note: 1, title: '실패 유형을 먼저 분류해야 개선 방향이 보인다', body: '실패 유형을 분류하지 않으면 개선할 방향을 알 수 없다. 그래서 채점기 개발이 쉬워진다.' }, { note: 2, title: '출력은 반드시 전부 읽어야만 한다', body: '출력 100개를 직접 읽어야 한다. 자동 채점기는 그 뒤에 만든다.' }] },
       // 다시 검수: 첫 주장의 고친 문장도 원문 밖, 둘째 주장은 제목이 여전히 원문 밖
@@ -521,6 +569,8 @@ test('before a note is written another model checks every sentence; flagged ones
     assert.equal(await runProcess(), 1);
     assert.equal(prompts.length, 4, 'distill, check, rewrite, check again');
     assert.match(prompts[2], /비용이 절반으로 준다는 말은 원문에 없다/, 'the rewrite is told what was wrong');
+    assert.ok(prompts[2].includes(claim().quotes[0].text) && prompts[2].includes(claim().context) && prompts[2].includes(claim().limits[0]),
+      'the writer sees the evidence and limitations that will accompany the repaired title');
     assert.deepEqual(sourceOf(id).data.claims, ['실패 유형을 먼저 분류해야 개선 방향이 보인다'], 'a claim whose title stays unsupported is not written');
     const note = readDoc(path.join(K, 'notes/실패 유형을 먼저 분류해야 개선 방향이 보인다.md'));
     assert.equal(note.data.reviewed, 'ollama:reviewer');
@@ -544,6 +594,18 @@ test('before a note is written another model checks every sentence; flagged ones
     assert.equal(r.done, 0);
     assert.ok(exists('notes/검수 없이는 바뀌지 않는 옛 주장.md') && !exists('notes/검수를 못 받은 새 주장.md'));
     assert.equal(git('status', '--porcelain'), '');
+
+    // 새 후보 전부가 탈락해도 기존 노트가 틀렸다는 증거는 없다.
+    const headBefore = git('rev-parse', 'HEAD');
+    const rejectTitle = verdicts({ supported: false, reason: '제목의 범위가 너무 넓다' }, ok, ok);
+    replies = [reduced([claim()]), rejectTitle,
+      { claims: [{ note: 1, title: claim().title, body: claim().body }] }, rejectTitle];
+    const rejected = await RD.runRedistill({ ids: [old] });
+    assert.equal(rejected.failedNow, 1);
+    assert.equal(rejected.removed, 0);
+    assert.equal(git('rev-parse', 'HEAD'), headBefore);
+    assert.equal(git('status', '--porcelain'), '');
+    assert.deepEqual(sourceOf(old).data.claims, ['검수 없이는 바뀌지 않는 옛 주장']);
 
     // 커밋이 실패해도 새 노트가 색인에 남지 않는다
     RD.retryRedistill();
