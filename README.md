@@ -33,7 +33,7 @@ pipeline (이 저장소, 코드)          data/ (맥미니 로컬, git 제외)
 | `npm run login` | 자동화 브라우저에서 X 로그인 (LinkedIn은 `-- --linkedin`, Threads는 공개 글을 로그인 없이 받음. 필요하면 `-- --threads`) |
 | `npm run mcp` | MCP stdio 모드 (같은 기기의 에이전트용) |
 | `npm run imgur:auth [-- --check \| --test-upload]` | Imgur refresh token 발급·확인 |
-| `npm run cli -- doctor` | 설치·설정·저장소·대기열·도구 점검. 비밀값은 설정 여부만 표시 |
+| `npm run cli -- doctor` | 설치·설정·저장소·대기열·도구 점검. 비밀값은 설정 여부만 표시(에포트 연결은 개수만) |
 | `npm run cli -- backup [--out 파일] [--with-assets]` | git에 없는 상태 + knowledge를 파일 하나로 (옮기기용) |
 | `npm run cli -- restore <백업.tar.gz> [--force]` | 다른 기기의 백업을 이 기기에 풀기 |
 
@@ -344,3 +344,12 @@ contradicts:     # 이 주장이 반박하는 주장
 - **승인은 웹 UI `/ops/relations`에서 사람만 한다**(tailnet 전용, 브라우저 화면에서 온 요청만). 승인하면 파이프라인 잠금 안에서 출발 노트에 쓰고 검증·커밋한다. 다른 단계가 돌고 있으면 다음 단계가 시작할 때 반영된다. 검토 대기 건수는 08:00 일일 알림에 나온다.
 - 기존 `## 관련`의 무유형 링크는 그대로 둔다(자동 승격 없음). D23 전에 증류된 글은 제안 대상이 아니다.
 - `verify`는 세 속성이 `"[[이름]]"` 리스트인지, 대상이 실제 claim인지 검사한다. MCP에는 관계 후보 도구가 없다.
+
+## 에포트 연결 (D27)
+활성 에포트(사람의 비공개 vault `Efforts/`, `type: effort`·`status: active`)마다 의미가 가까운 원자 노트를 웹 UI `/efforts`에서 보여 준다. vault는 읽기만 하고, 결과는 어디에도 저장하지 않는다.
+
+- `.env`의 `VAULT_DIR`에 vault 사본 경로(예: `data/vault`), `VAULT_REMOTE`에 그 git 주소를 넣는다. `serve`가 시작할 때와 30분마다 받아 온다(처음엔 `clone --depth 1`, 이후 `pull --ff-only`). git 저장소가 아닌 폴더는 그대로 읽는다. vault 사본은 백업 대상이 아니다(원본이 따로 있다).
+- 에포트 글은 `## 왜 중요한가`·`## 텐션`·`## 열린 질문`·`## 프로브`만 쓴다. 넷을 합쳐 20자가 안 되면 "내용 부족"으로 표시하고 잇지 않는다.
+- 잇는 기준: 에포트마다 모든 원자 노트와의 유사도를 그 에포트 자신의 분포로 표준화해 z ≥ 3(`EFFORT_LINK_Z`)인 노트만, 가까운 순으로 7개까지. 에포트 글 길이에 따라 유사도 수준이 달라서 절대값 하나로 자르지 않는다.
+- 고리 지표: "최근 7일 원자 노트 중 활성 에포트와 이어진 비율"(전체 비율과 함께). `/efforts`와 `/ops`에 나오고, `doctor`는 활성 에포트 수·내용 부족 수·마지막 동기화만 보인다.
+- **vault 글은 이 기기를 떠나지 않는다.** 임베딩은 이 기기의 Ollama(`OLLAMA_URL`이 127.0.0.1·localhost·::1)에만 보내고, 아니면 기능이 꺼진다("로컬 임베딩 아님"). LLM에 넣지 않고, MCP에도 내놓지 않는다(MCP를 부르는 Grok은 외부 서비스다).
