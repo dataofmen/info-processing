@@ -186,7 +186,13 @@ export function syncVault(timeoutMs = 60_000): Promise<string> {
     return status;
   };
   if (!dir) return Promise.resolve('꺼짐');
-  const exists = fs.existsSync(dir) && !(fs.statSync(dir).isDirectory() && fs.readdirSync(dir).length === 0);
+  let exists: boolean;
+  try {
+    exists = fs.existsSync(dir) && !(fs.statSync(dir).isDirectory() && fs.readdirSync(dir).length === 0);
+  } catch {
+    // 경로에 접근하지 못해도 던지지 않는다(serve 타이머에서 던지면 서버가 죽는다)
+    return Promise.resolve(finish('실패: vault 폴더에 접근할 수 없음'));
+  }
   const args = !exists && remote ? ['clone', '--depth', '1', '-q', remote, dir] : exists && fs.existsSync(path.join(dir, '.git')) ? ['-C', dir, 'pull', '--ff-only', '-q'] : null;
   if (!args) return Promise.resolve(finish(exists ? '폴더 그대로 읽음(git 아님)' : '폴더 없음(VAULT_REMOTE 비어 있음)'));
   return new Promise((resolve) => {

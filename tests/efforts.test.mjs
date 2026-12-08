@@ -217,3 +217,17 @@ test('status and type are read case- and space-insensitively, CRLF files parse, 
   const es = E.readEfforts(dir);
   assert.deepEqual(es.map((e) => [e.title, e.thin]), [['a', false]]);
 });
+
+test('syncVault reports a failure instead of throwing when VAULT_DIR cannot be listed', async () => {
+  const dir = fs.mkdtempSync(path.join(root, 'locked-'));
+  const saved = config.vault.dir;
+  config.vault.dir = dir;
+  fs.chmodSync(dir, 0o000);
+  try {
+    if (process.getuid?.() === 0) return; // root는 권한 검사를 건너뛴다
+    assert.match(await E.syncVault(), /^실패/);
+  } finally {
+    fs.chmodSync(dir, 0o700);
+    config.vault.dir = saved;
+  }
+});
