@@ -132,9 +132,10 @@ export async function ask<T>(order: string[], prompt: string, validate: (v: any)
 
 let embedModelWarned = false;
 
-export async function embed(texts: string[]): Promise<number[][] | null> {
+/** timeoutMs를 주면 그 안에 답이 없을 때 null(화면 요청이 Ollama에 묶여 멈추지 않게) */
+export async function embed(texts: string[], timeoutMs?: number): Promise<number[][] | null> {
   try {
-    const r = await fetch(`${config.ollama.url}/api/embed`, { method: 'POST', body: JSON.stringify({ model: config.ollama.embedModel, input: texts }) });
+    const r = await fetch(`${config.ollama.url}/api/embed`, { method: 'POST', body: JSON.stringify({ model: config.ollama.embedModel, input: texts }), signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined });
     if (r.status === 404) {
       if (!embedModelWarned) log(`임베딩 모델 ${config.ollama.embedModel} 없음 (ollama pull ${config.ollama.embedModel})`);
       embedModelWarned = true;

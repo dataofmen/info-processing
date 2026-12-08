@@ -32,6 +32,8 @@ const TEXT_MAX = 2000;
 const THIN_CHARS = 20;
 export const EFFORT_TOP = 7;
 const WEEK_MS = 7 * 86400000;
+/** /ops·/efforts가 Ollama를 기다리는 최대 시간. 넘으면 이번 화면에서만 끈다 */
+const EMBED_TIMEOUT_MS = 15_000;
 
 /** `<dir>/Efforts/` 아래의 `type: effort`·`status: active` 노트 */
 export function readEfforts(dir: string): Effort[] {
@@ -101,7 +103,7 @@ const key = (text: string) => crypto.createHash('sha256').update(`${config.ollam
 async function embedEfforts(efforts: Effort[]): Promise<(number[] | null)[] | null> {
   const todo = efforts.filter((e) => !e.thin && !cache.has(key(e.text)));
   if (todo.length) {
-    const vs = await embed(todo.map((e) => e.text));
+    const vs = await embed(todo.map((e) => e.text), EMBED_TIMEOUT_MS);
     if (vs?.length !== todo.length) return null;
     if (cache.size > 200) cache.clear();
     todo.forEach((e, i) => cache.set(key(e.text), vs[i]));
