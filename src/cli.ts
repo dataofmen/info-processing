@@ -158,6 +158,12 @@ async function serve() {
   // Funnel이 꺼지면(다른 작업이 tailscale serve를 바꾸는 등) 서버는 멀쩡해도 Grok이 끊긴다. 30분마다 보고 바뀌면 알린다
   const { watchExposure } = await import('./exposure.ts');
   watchExposure(notify, log);
+  // vault 다리(D27): 활성 에포트를 읽으려고 vault 사본을 시작할 때와 30분마다 받아 온다(vault에 쓰지는 않는다)
+  if (config.vault.dir) {
+    const { syncVault } = await import('./efforts.ts');
+    syncVault();
+    setInterval(syncVault, 30 * 60_000).unref();
+  }
   // MCP·웹으로 새 항목이 들어오면 다음 tick(최대 60초)을 기다리지 않고 수집한다
   let kick: NodeJS.Timeout | null = null;
   Q.onEnqueue(() => {

@@ -20,6 +20,9 @@ export function idx(): DatabaseSync {
 
 export type Hit = { path: string; name: string; type: string; title: string; summary: string; snippet?: string; score: number; created: string; platform?: string; tier?: string };
 
+/** index.db의 임베딩 BLOB(Float32) → 벡터. 정렬된 버퍼가 필요해 복사한다 */
+const vec = (blob: Uint8Array) => new Float32Array(Uint8Array.from(blob).buffer);
+
 const COLS = 'd.path, d.name, d.type, d.title, d.summary, d.created, d.platform, d.tier';
 
 function snippetOf(body: string, q: string) {
@@ -55,7 +58,7 @@ async function semantic(q: string, types: string[] | undefined, limit: number): 
   const scored = rows
     .filter((r) => !types?.length || types.includes(r.type))
     .map((r) => {
-      const v = new Float32Array(Uint8Array.from(r.v).buffer);
+      const v = vec(r.v);
       let dot = 0, n = 0;
       for (let i = 0; i < v.length; i++) (dot += v[i] * qv[i]), (n += v[i] * v[i]);
       return { ...r, v: undefined, sim: dot / (Math.sqrt(n) * qn) };
@@ -63,6 +66,14 @@ async function semantic(q: string, types: string[] | undefined, limit: number): 
     .sort((a, b) => b.sim - a.sim)
     .slice(0, limit);
   return scored.map((r, i) => ({ ...r, score: 1 / (60 + i) }));
+}
+
+/** 임베딩이 있는 원자 노트 전부(에포트 연결용, D27). 임베딩 표가 없으면 빈 목록 */
+export function claimVectors(): { path: string; name: string; title: string; created: string; v: Float32Array }[] {
+  const d = idx();
+  if (!d.prepare("SELECT 1 FROM sqlite_master WHERE name='emb'").get()) return [];
+  const rows = d.prepare("SELECT d.path, d.name, d.title, d.created, e.v FROM emb e JOIN docs d ON d.path = e.path WHERE d.type = 'claim'").all() as any[];
+  return rows.map((r) => ({ ...r, v: vec(r.v) }));
 }
 
 /** 전문 + 의미 검색을 순위 융합(RRF) */
