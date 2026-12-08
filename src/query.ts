@@ -68,12 +68,22 @@ async function semantic(q: string, types: string[] | undefined, limit: number): 
   return scored.map((r, i) => ({ ...r, score: 1 / (60 + i) }));
 }
 
-/** 임베딩이 있는 원자 노트 전부(에포트 연결용, D27). 임베딩 표가 없으면 빈 목록 */
+/** 출처 id 앞의 수집일(YYYYMMDD). 재증류는 노트의 created를 새로 찍으므로 "최근"은 이 날로 본다 */
+const capturedOf = (data: string | null) => {
+  try {
+    const m = String(JSON.parse(data || '{}').sources?.[0] ?? '').match(/^(\d{4})(\d{2})(\d{2})/);
+    return m ? `${m[1]}-${m[2]}-${m[3]}T00:00:00.000Z` : '';
+  } catch {
+    return '';
+  }
+};
+
+/** 임베딩이 있는 원자 노트 전부(에포트 연결용, D27). created는 출처 수집일(없으면 노트 생성일). 임베딩 표가 없으면 빈 목록 */
 export function claimVectors(): { path: string; name: string; title: string; created: string; v: Float32Array }[] {
   const d = idx();
   if (!d.prepare("SELECT 1 FROM sqlite_master WHERE name='emb'").get()) return [];
-  const rows = d.prepare("SELECT d.path, d.name, d.title, d.created, e.v FROM emb e JOIN docs d ON d.path = e.path WHERE d.type = 'claim'").all() as any[];
-  return rows.map((r) => ({ ...r, v: vec(r.v) }));
+  const rows = d.prepare("SELECT d.path, d.name, d.title, d.created, d.data, e.v FROM emb e JOIN docs d ON d.path = e.path WHERE d.type = 'claim'").all() as any[];
+  return rows.map(({ data, ...r }) => ({ ...r, created: capturedOf(data) || r.created, v: vec(r.v) }));
 }
 
 /** 전문 + 의미 검색을 순위 융합(RRF) */

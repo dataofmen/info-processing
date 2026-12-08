@@ -101,7 +101,7 @@ export const config = {
     /** 검수에서 지워야 할 문장이 이 비율을 넘으면(2문장 이상) 그 해설은 쓰지 않는다 */
     explainMaxCutRate: 0.3,
     /** 에포트 연결(D27): 에포트마다 모든 원자 노트와의 유사도 분포에서 이 z 점수 이상인 노트만 잇는다 */
-    effortLinkZ: Number(env.EFFORT_LINK_Z) || 3,
+    effortLinkZ: Number(env.EFFORT_LINK_Z) > 0 ? Number(env.EFFORT_LINK_Z) : 3,
     relatePerRun: 10,
     relateTargets: 120,
   },

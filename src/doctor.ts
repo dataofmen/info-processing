@@ -183,7 +183,12 @@ function vault(): Check {
   const off = effortsOff();
   if (off === 'VAULT_DIR 비어 있음') return { level: 'ok', name, detail: '꺼짐(VAULT_DIR 비어 있음)' };
   if (off === 'vault 폴더 없음') return { level: 'warn', name, detail: 'vault 폴더 없음', fix: config.vault.remote ? 'serve가 시작할 때 VAULT_REMOTE에서 받는다. serve 로그의 vault 동기화 확인' : '.env에 VAULT_REMOTE(vault git 주소)를 넣거나 VAULT_DIR 경로 확인' };
-  const es = readEfforts(config.vault.dir);
+  let es;
+  try {
+    es = readEfforts(config.vault.dir);
+  } catch {
+    return { level: 'warn', name, detail: 'vault 읽기 실패', fix: 'VAULT_DIR 폴더의 접근 권한 확인' };
+  }
   const sync = vaultSyncAge(config.vault.dir);
   const detail = `활성 에포트 ${es.length}개(내용 부족 ${es.filter((e) => e.thin).length}) · ${sync.detail}`;
   if (off) return { level: 'warn', name, detail: `${off} — 꺼짐 · ${detail}`, fix: 'OLLAMA_URL을 이 기기(127.0.0.1)로. vault 글은 다른 기기에 보내지 않는다' };

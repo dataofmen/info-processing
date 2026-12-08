@@ -53,16 +53,18 @@ write('Atlas/밖.md', effort('active', FULL));
 
 // 색인 픽스처: 원자 노트 32개(고양이 2개 + 무관 30개). 최근 7일 안은 고양이 1개 + 무관 3개
 const db = new DatabaseSync(config.indexDb);
-db.exec('CREATE TABLE docs(path TEXT PRIMARY KEY, name TEXT, type TEXT, title TEXT, created TEXT); CREATE TABLE emb(path TEXT PRIMARY KEY, v BLOB)');
+db.exec('CREATE TABLE docs(path TEXT PRIMARY KEY, name TEXT, type TEXT, title TEXT, created TEXT, data TEXT); CREATE TABLE emb(path TEXT PRIMARY KEY, v BLOB)');
 const day = (n) => new Date(Date.now() - n * 86400000).toISOString();
-const addClaim = (name, v, created) => {
-  db.prepare('INSERT INTO docs VALUES (?,?,?,?,?)').run(`notes/${name}.md`, name, 'claim', `제목 ${name}`, created);
+const addClaim = (name, v, created, data = null) => {
+  db.prepare('INSERT INTO docs VALUES (?,?,?,?,?,?)').run(`notes/${name}.md`, name, 'claim', `제목 ${name}`, created, data);
   db.prepare('INSERT INTO emb VALUES (?,?)').run(`notes/${name}.md`, Buffer.from(new Float32Array(v).buffer));
 };
 addClaim('cat-new', [1, 0, 0], day(1));
 addClaim('cat-old', [1, 0.2, 0], day(30));
+// 재증류된 옛 출처의 노트: created는 오늘이지만 출처 수집일(2025-01-01)로 보면 최근이 아니다
+addClaim('cat-redo', [1, 0.1, 0], day(0), JSON.stringify({ sources: ['20250101-web-x'] }));
 for (let i = 0; i < 30; i++) addClaim(`other-${i}`, [0, 1, 0], day(i < 3 ? 2 : 40));
-db.prepare('INSERT INTO docs VALUES (?,?,?,?,?)').run('topics/t.md', 't', 'topic', '주제', day(1));
+db.prepare('INSERT INTO docs VALUES (?,?,?,?,?,?)').run('topics/t.md', 't', 'topic', '주제', day(1), null);
 db.prepare('INSERT INTO emb VALUES (?,?)').run('topics/t.md', Buffer.from(new Float32Array([1, 0, 0]).buffer));
 db.close();
 
@@ -159,10 +161,10 @@ test('effortReport links claims from the index to efforts and embeds only non-th
   const r = await E.effortReport();
   assert.equal(r.on, true);
   const cat = r.efforts.find((e) => e.title === '<고양이> 연구');
-  assert.deepEqual(cat.links.map((l) => l.name).sort(), ['cat-new', 'cat-old'], 'topics are not claims');
+  assert.deepEqual(cat.links.map((l) => l.name).sort(), ['cat-new', 'cat-old', 'cat-redo'], 'topics are not claims');
   assert.deepEqual(r.efforts.find((e) => e.thin).links, []);
-  assert.deepEqual(r.recent, { recent: 4, linked: 1, rate: 25 });
-  assert.deepEqual(r.all, { recent: 32, linked: 2, rate: 6 });
+  assert.deepEqual(r.recent, { recent: 4, linked: 1, rate: 25 }, 'a re-distilled claim counts by its source capture date');
+  assert.deepEqual(r.all, { recent: 33, linked: 3, rate: 9 });
   assert.equal(embedded.length, 1, 'only the non-thin effort is embedded');
   assert.ok(embedded[0].startsWith('<고양이> 연구'));
   await E.effortReport();
@@ -171,7 +173,7 @@ test('effortReport links claims from the index to efforts and embeds only non-th
 
 test('/efforts shows the metric, escapes vault text, and tells the owner to fill thin efforts', async () => {
   const page = await (await app.request('/efforts')).text();
-  assert.match(page, /최근 7일 원자 노트 중 활성 에포트와 이어진 비율 <b>25%<\/b> \(1\/4\) · 전체 6%/);
+  assert.match(page, /최근 7일 원자 노트 중 활성 에포트와 이어진 비율 <b>25%<\/b> \(1\/4\) · 전체 9%/);
   assert.ok(page.includes('&lt;고양이&gt; 연구') && !page.includes('<고양이>'));
   assert.match(page, /href="\/n\/cat-new"/);
   assert.match(page, /내용 부족/);
@@ -205,4 +207,13 @@ test('syncVault clones once, then pulls; a plain folder is read as is', async ()
   } finally {
     Object.assign(config.vault, { dir, remote });
   }
+});
+
+test('status and type are read case- and space-insensitively, CRLF files parse, unreadable files are skipped', () => {
+  const dir = fs.mkdtempSync(path.join(root, 'v2-'));
+  fs.mkdirSync(path.join(dir, 'Efforts'));
+  fs.writeFileSync(path.join(dir, 'Efforts', 'a.md'), '---\r\ntype: Effort\r\nstatus: "Active "\r\n---\r\n## 왜 중요한가\r\n충분히 긴 이유를 여기에 적어 두어서 내용 부족이 아니게 한다.\r\n');
+  fs.symlinkSync(path.join(dir, 'nowhere.md'), path.join(dir, 'Efforts', 'dangling.md'));
+  const es = E.readEfforts(dir);
+  assert.deepEqual(es.map((e) => [e.title, e.thin]), [['a', false]]);
 });

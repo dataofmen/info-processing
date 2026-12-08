@@ -12,7 +12,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { config } from './config.ts';
-import { log, readDoc, walk } from './util.ts';
+import { log, parseDoc, walk } from './util.ts';
 import { sectionText } from './distill.ts';
 import { embed } from './llm/runners.ts';
 import { claimVectors } from './query.ts';
@@ -35,11 +35,22 @@ const WEEK_MS = 7 * 86400000;
 /** /ops·/efforts가 Ollama를 기다리는 최대 시간. 넘으면 이번 화면에서만 끈다 */
 const EMBED_TIMEOUT_MS = 15_000;
 
-/** `<dir>/Efforts/` 아래의 `type: effort`·`status: active` 노트 */
+const norm = (v: unknown) => String(v ?? '').trim().toLowerCase();
+
+/**
+ * `<dir>/Efforts/` 아래의 `type: effort`·`status: active` 노트(대소문자·앞뒤 공백·CRLF 무시).
+ * 읽지 못한 파일(동기화 중 사라진 파일, 끊긴 링크)은 건너뛴다
+ */
 export function readEfforts(dir: string): Effort[] {
   return walk(path.join(dir, 'Efforts')).flatMap((p) => {
-    const { data, body } = readDoc(p);
-    if (data.type !== 'effort' || data.status !== 'active') return [];
+    let doc;
+    try {
+      doc = parseDoc(fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n'));
+    } catch {
+      return [];
+    }
+    const { data, body } = doc;
+    if (norm(data.type) !== 'effort' || norm(data.status) !== 'active') return [];
     const title = path.basename(p, '.md');
     const parts = SECTIONS.map((h) => sectionText(body, h).trim());
     const text = [title, ...parts].filter(Boolean).join('\n\n').slice(0, TEXT_MAX);
@@ -97,14 +108,21 @@ export function effortsOff(): string | null {
 }
 
 const cache = new Map<string, number[]>();
+/** 임베딩이 실패하면 잠시 다시 묻지 않는다(Ollama가 멈췄을 때 /ops를 열 때마다 제한 시간만큼 기다리지 않게) */
+const FAIL_BACKOFF_MS = 60_000;
+let failedAt = 0;
 const key = (text: string) => crypto.createHash('sha256').update(`${config.ollama.embedModel}\0${text}`).digest('hex');
 
 /** 내용 부족이 아닌 에포트만 임베딩한다(같은 글은 다시 보내지 않는다). 실패하면 null */
 async function embedEfforts(efforts: Effort[]): Promise<(number[] | null)[] | null> {
   const todo = efforts.filter((e) => !e.thin && !cache.has(key(e.text)));
   if (todo.length) {
+    if (Date.now() - failedAt < FAIL_BACKOFF_MS) return null;
     const vs = await embed(todo.map((e) => e.text), EMBED_TIMEOUT_MS);
-    if (vs?.length !== todo.length) return null;
+    if (vs?.length !== todo.length) {
+      failedAt = Date.now();
+      return null;
+    }
     if (cache.size > 200) cache.clear();
     todo.forEach((e, i) => cache.set(key(e.text), vs[i]));
   }
@@ -122,9 +140,17 @@ export async function effortReport(opts = { z: config.limits.effortLinkZ, top: E
     return { on: false, reason: e.message };
   }
   if (!claims.length) return { on: false, reason: '원자 노트 임베딩 없음(npm run cli -- index)' };
-  const efforts = readEfforts(config.vault.dir);
+  let efforts: Effort[];
+  try {
+    efforts = readEfforts(config.vault.dir);
+  } catch {
+    // 경로에 에포트 제목이 들어 있으므로 오류 내용은 내보내지 않는다
+    return { on: false, reason: 'vault 읽기 실패' };
+  }
   const vecs = await embedEfforts(efforts);
   if (!vecs) return { on: false, reason: `임베딩 실패(${config.ollama.embedModel})` };
+  const dim = vecs.find((v) => v)?.length;
+  if (dim && dim !== claims[0].v.length) return { on: false, reason: '임베딩 차원이 색인과 다름(npm run cli -- index로 다시 색인)' };
   const { links, linked } = scoreEfforts(vecs, claims, opts);
   return {
     on: true,
@@ -160,12 +186,12 @@ export function syncVault(timeoutMs = 60_000): Promise<string> {
     return status;
   };
   if (!dir) return Promise.resolve('꺼짐');
-  const exists = fs.existsSync(dir);
+  const exists = fs.existsSync(dir) && !(fs.statSync(dir).isDirectory() && fs.readdirSync(dir).length === 0);
   const args = !exists && remote ? ['clone', '--depth', '1', '-q', remote, dir] : exists && fs.existsSync(path.join(dir, '.git')) ? ['-C', dir, 'pull', '--ff-only', '-q'] : null;
   if (!args) return Promise.resolve(finish(exists ? '폴더 그대로 읽음(git 아님)' : '폴더 없음(VAULT_REMOTE 비어 있음)'));
   return new Promise((resolve) => {
     execFile('git', args, { timeout: timeoutMs, encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }, (err, _out, stderr) => {
-      const why = () => String(stderr || err?.message || '').trim().split('\n')[0].replace(/\S+:\/\/\S+/g, '<원격>').slice(0, 160);
+      const why = () => String(stderr || err?.message || '').trim().split('\n')[0].replace(/\S+:\/\/\S+|\S+@[^\s:]+:\S+/g, '<원격>').slice(0, 160);
       resolve(finish(err ? `실패: ${why()}` : exists ? '동기화됨' : '처음 받음'));
     });
   });
