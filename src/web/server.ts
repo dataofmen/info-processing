@@ -19,6 +19,7 @@ import { lastExposure } from '../exposure.ts';
 import { lastNotify } from '../notify.ts';
 import { redistillStatus, redistillTargets } from '../stages/redistill.ts';
 import { explainStatus, explainTargets } from '../stages/explain.ts';
+import { EFFORT_TOP, effortReport, lastVaultSync, vaultSyncAge, type EffortReport } from '../efforts.ts';
 import { CSS, GRAPH_JS } from './assets.ts';
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -39,6 +40,7 @@ function layout(title: string, body: string, opts: { q?: string; active?: string
     ['/sources', '출처'],
     ['/explainers', '해설'],
     ['/notes', '노트'],
+    ['/efforts', '에포트'],
     ['/ops', '운영'],
   ]
     .map(([h, l]) => `<a href="${h}" class="${opts.active === h ? 'on' : ''}">${l}</a>`)
@@ -274,6 +276,33 @@ app.get('/topics', (c) => {
   return c.html(layout('주제', body, { active: '/topics' }));
 });
 
+const loopLine = (r: Extract<EffortReport, { on: true }>) =>
+  `최근 7일 원자 노트 중 활성 에포트와 이어진 비율 <b>${r.recent.rate}%</b> (${r.recent.linked}/${r.recent.recent}) · 전체 ${r.all.rate}%`;
+
+/** vault 다리(D27). vault 글은 신뢰할 수 없는 글로 보고 모두 이스케이프한다 */
+app.get('/efforts', async (c) => {
+  const r = await effortReport();
+  if (!r.on) {
+    const body = `<h1 class="h">에포트</h1><div class="empty"><h2>꺼져 있음: ${esc(r.reason)}</h2><p class="muted">.env의 VAULT_DIR에 vault 사본 경로(예: data/vault), VAULT_REMOTE에 그 git 주소를 넣고 재시작합니다. 에포트 글은 이 기기의 Ollama(OLLAMA_URL이 127.0.0.1·localhost·::1)에만 보내고, 아니면 이 화면을 끕니다.</p></div>`;
+    return c.html(layout('에포트', body, { active: '/efforts' }));
+  }
+  const sync = lastVaultSync?.status.startsWith('실패') ? `<span class="warn">동기화 ${esc(lastVaultSync.status)}</span>` : esc(vaultSyncAge(config.vault.dir).detail);
+  const sections = r.efforts
+    .map((e) => {
+      const thin = e.thin ? '<p class="warn">내용 부족: 왜 중요한가·열린 질문을 채우면 노트와 이어집니다.</p>' : '';
+      const rows = e.links
+        .map((l) => `<li class="row"><a href="/n/${enc(l.name)}"><div class="rt">${badge('claim')} <span class="ttl">${esc(l.title)}</span></div><div class="rm">유사도 ${l.sim.toFixed(2)} · z ${l.z.toFixed(1)}</div></a></li>`)
+        .join('');
+      return `<section><h2>${esc(e.title)} <small>${e.links.length}개 · ${esc(e.file)}</small></h2>${thin}${rows ? `<ul class="list">${rows}</ul>` : e.thin ? '' : '<p class="muted">이어진 노트가 없습니다.</p>'}</section>`;
+    })
+    .join('');
+  const body = `<h1 class="h">에포트 <small>활성 ${r.efforts.length}개</small></h1>
+<p>${loopLine(r)}</p>
+<p class="muted">vault의 활성 에포트(읽기만 함)와 의미가 가까운 원자 노트입니다. 에포트마다 모든 노트와의 유사도 분포에서 z ≥ ${config.limits.effortLinkZ}인 노트만 잇고, 가까운 순으로 ${EFFORT_TOP}개까지 보입니다. 에포트 글은 이 기기의 Ollama에만 보내고 어디에도 저장하지 않습니다. ${sync}</p>
+${sections || '<p class="muted">활성 에포트(type: effort, status: active)가 없습니다.</p>'}`;
+  return c.html(layout('에포트', body, { active: '/efforts' }));
+});
+
 app.get('/n/:name', (c) => {
   const d = S.getDoc(decodeURIComponent(c.req.param('name')));
   if (!d) return c.html(layout('없음', '<div class="empty"><h2>노트를 찾을 수 없습니다</h2></div>'), 404);
@@ -457,7 +486,8 @@ app.post('/ops/relations/:id', async (c) => {
   return c.html(...relPage(`<div class="empty"><h2>${esc(msg)}</h2><p class="muted">${esc(sub)}</p>${back}</div>`));
 });
 
-app.get('/ops', (c) => {
+app.get('/ops', async (c) => {
+  const er = await effortReport();
   const items = Q.all().reverse();
   const groups = ['failed', 'waiting', 'queued', 'captured', 'triaged', 'reduced'];
   const counts = Q.counts();
@@ -526,6 +556,7 @@ ${exRows ? `<h3>최근 실행의 증거</h3><div class="tablewrap"><table class=
   <div><b>${m.failed + m.waiting}</b><span>실패·로그인 보류</span></div>
   <div><b>${m.verify_problems.length}</b><span>검증 문제</span></div>
 </section>
+<p class="muted"><a href="/efforts">에포트 연결 →</a> ${er.on ? loopLine(er) : `꺼짐(${esc(er.reason)})`}</p>
 <div class="cols"><section><h2>플랫폼별</h2><div class="tablewrap"><table class="ops-table"><thead><tr><th>플랫폼</th><th>입력</th><th>수집</th><th>실패</th><th>보류</th></tr></thead><tbody>${platformRows || '<tr><td colspan="5">데이터 없음</td></tr>'}</tbody></table></div></section>
 <section><h2>자동 진단</h2><ul class="diagnosis">${suggestions}</ul><p class="muted">증류 provider · ${providerRows}</p></section></div>
 ${redistill}

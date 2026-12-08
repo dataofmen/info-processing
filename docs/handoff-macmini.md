@@ -58,6 +58,7 @@
 - [ ] **Claude Code 로그인**: 맥미니에서 `claude` 실행 → `/login`. 끝나면 `.env`의 `LLM_REFLECT_ORDER`를 `claude`로 되돌려도 된다
 - [ ] (선택) agy 설치·로그인. 없으면 분류는 Ollama, 증류는 codex가 맡는다
 - [ ] (선택) Imgur: README "Imgur 연결"
+- [ ] **에포트 연결(D27)**: 맥미니 `.env`에 `VAULT_DIR=data/vault`(예)와 `VAULT_REMOTE=<vault git 주소>`를 넣고 재시작. `serve`가 받아 오고 30분마다 pull한다. vault 사본은 그 자체로 git 저장소라 `backup`에 들어가지 않는다. 확인은 `doctor`의 "에포트 연결" 줄과 웹 UI `/efforts`. `OLLAMA_URL`이 127.0.0.1이어야 켜진다
 - [ ] 노트북 Claude Code의 MCP 주소를 Funnel 주소(:8443)로 등록. 노트북 `.env`는 시험용 경로, ntfy 비움, `GIT_PUSH=0`
 
 ### 3-3. 코드 반영 (이후)

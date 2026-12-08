@@ -14,6 +14,7 @@ import { checkExposure } from './exposure.ts';
 import { checkNtfy } from './notify.ts';
 import { redistillStatus, redistillTargets } from './stages/redistill.ts';
 import { explainStatus, explainTargets } from './stages/explain.ts';
+import { effortsOff, readEfforts, vaultSyncAge } from './efforts.ts';
 
 export type Level = 'ok' | 'warn' | 'fail';
 export type Check = { level: Level; name: string; detail: string; fix?: string };
@@ -148,7 +149,7 @@ function service(): Check[] {
 export async function doctor(): Promise<Check[]> {
   // 인터넷 공개(Funnel)는 운영 기기에서만 본다. 개발용 기기는 아무것도 공개하지 않는다
   const exposure = config.role === 'production' ? await checkExposure() : [];
-  return [nodeVersion(), ...secrets(), ...(await alerts()), ...repos(), ...state(), ...redistill(), ...explainers(), ...(await tools()), ...service(), ...exposure];
+  return [nodeVersion(), ...secrets(), ...(await alerts()), ...repos(), ...state(), ...redistill(), ...explainers(), vault(), ...(await tools()), ...service(), ...exposure];
 }
 
 /** 알림이 실제로 가는가. 토큰이 거절되면 멈춤·상태 알림이 모두 사라진다 */
@@ -174,6 +175,24 @@ function explainers(): Check[] {
   if (!left.pending.length && !left.failed.length && !st.halted) return [];
   if (st.halted) return [{ level: 'warn', name: '해설 노트', detail: `스스로 멈춤: ${st.halted.reason}`, fix: '원인을 확인한 뒤 npm run cli -- retry (웹 UI 운영 화면에 최근 실행의 증거가 있다)' }];
   return [{ level: 'ok', name: '해설 노트', detail: `해설 없는 출처 ${left.pending.length}건${left.failed.length ? ` · 실패 ${left.failed.length}건(retry로 다시)` : ''}${config.limits.explainPerRun ? ` · 하루 ${config.limits.explainPerRun}건` : ' · 일정 꺼짐(npm run cli -- explain)'}` }];
+}
+
+/** vault 다리(D27). 개수와 상태만 보인다(vault 제목·글은 출력하지 않는다) */
+function vault(): Check {
+  const name = '에포트 연결';
+  const off = effortsOff();
+  if (off === 'VAULT_DIR 비어 있음') return { level: 'ok', name, detail: '꺼짐(VAULT_DIR 비어 있음)' };
+  if (off === 'vault 폴더 없음') return { level: 'warn', name, detail: 'vault 폴더 없음', fix: config.vault.remote ? 'serve가 시작할 때 VAULT_REMOTE에서 받는다. serve 로그의 vault 동기화 확인' : '.env에 VAULT_REMOTE(vault git 주소)를 넣거나 VAULT_DIR 경로 확인' };
+  let es;
+  try {
+    es = readEfforts(config.vault.dir);
+  } catch {
+    return { level: 'warn', name, detail: 'vault 읽기 실패', fix: 'VAULT_DIR 폴더의 접근 권한 확인' };
+  }
+  const sync = vaultSyncAge(config.vault.dir);
+  const detail = `활성 에포트 ${es.length}개(내용 부족 ${es.filter((e) => e.thin).length}) · ${sync.detail}`;
+  if (off) return { level: 'warn', name, detail: `${off} — 꺼짐 · ${detail}`, fix: 'OLLAMA_URL을 이 기기(127.0.0.1)로. vault 글은 다른 기기에 보내지 않는다' };
+  return sync.days > 1 ? { level: 'warn', name, detail, fix: 'serve 로그의 vault 동기화 오류 확인' } : { level: 'ok', name, detail };
 }
 
 const ICON: Record<Level, string> = { ok: '✅', warn: '⚠️ ', fail: '❌' };
