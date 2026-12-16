@@ -32,7 +32,7 @@ async function uploadImgur(buf: Buffer, title: string, filename = 'image.webp'):
   });
   if (!token) return null;
   const form = new FormData();
-  form.append('image', new Blob([buf]), filename);
+  form.append('image', new Blob([new Uint8Array(buf)]), filename);
   form.append('type', 'file');
   form.append('title', title.slice(0, 120));
   const r = await fetch('https://api.imgur.com/3/image', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form });
