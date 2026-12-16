@@ -19,19 +19,22 @@ const safeErr = (e: unknown, token: string) => {
 
 // api.telegram.org은 IPv4·IPv6을 함께 돌려주며, 한국에서 IPv4 연결이 ~250ms 안팎이라
 // Node 기본 autoSelectFamilyAttemptTimeout(250ms)에 걸려 ETIMEDOUT이 잦다. 여유를 둔다.
+const httpAgent = new http.Agent({ autoSelectFamily: true, autoSelectFamilyAttemptTimeout: 2000 });
+const httpsAgent = new https.Agent({ autoSelectFamily: true, autoSelectFamilyAttemptTimeout: 2000 });
+
 function telegramPost(method: string, payload: Record<string, unknown>, timeoutMs: number): Promise<{ status: number; ok: boolean }> {
   const { apiUrl, botToken } = config.telegram;
   const u = new URL(`${apiUrl}/bot${encodeURIComponent(botToken)}/${method}`);
   const body = Buffer.from(JSON.stringify(payload), 'utf8');
-  const mod = u.protocol === 'https:' ? https : http;
+  const isHttps = u.protocol === 'https:';
+  const mod = isHttps ? https : http;
   return new Promise((resolve, reject) => {
     const req = mod.request(
       u,
       {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'content-length': body.length },
-        autoSelectFamily: true,
-        autoSelectFamilyAttemptTimeout: 2000,
+        agent: isHttps ? httpsAgent : httpAgent,
         signal: AbortSignal.timeout(timeoutMs),
       },
       (res) => {
