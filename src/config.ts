@@ -31,11 +31,11 @@ export const config = {
   /** 1이면 주소 끝 토큰(/mcp/<token>)도 받는다. 기본은 끔: 주소에 든 토큰은 기록·화면에 남기 쉽다. 헤더를 못 보내는 커넥터만 켠다 */
   mcpPathToken: env.MCP_PATH_TOKEN === '1',
   mcpPublicUrl: env.MCP_PUBLIC_URL || '',
-  /** 알림(ntfy). 토픽이 비면 알림은 로그에만 남는다 */
-  ntfy: {
-    url: (env.NTFY_URL || 'https://ntfy.sh').replace(/\/+$/, ''),
-    topic: env.NTFY_TOPIC || '',
-    token: env.NTFY_TOKEN || '',
+  /** 알림(Telegram). 토큰 또는 채팅 ID가 비면 알림은 로그에만 남는다 */
+  telegram: {
+    apiUrl: (env.TELEGRAM_API_URL || 'https://api.telegram.org').replace(/\/+$/, ''),
+    botToken: env.TELEGRAM_BOT_TOKEN || '',
+    chatId: env.TELEGRAM_CHAT_ID || '',
   },
   imgur: {
     clientId: env.IMGUR_CLIENT_ID || '',

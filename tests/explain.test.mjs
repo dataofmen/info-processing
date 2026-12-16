@@ -45,7 +45,8 @@ Object.assign(process.env, {
   EXPLAIN_TIERS: '',
   EXPLAIN_PER_RUN: '',
   MCP_TOKEN: '',
-  NTFY_TOPIC: '',
+  TELEGRAM_BOT_TOKEN: '',
+  TELEGRAM_CHAT_ID: '',
 });
 
 const { config } = await import('../src/config.ts');

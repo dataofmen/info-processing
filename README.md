@@ -4,7 +4,7 @@ Grok에게 URL을 주며 저장해 달라고 하면(MCP 커넥터) 맥미니가 
 
 ## 요구 사항
 - macOS 상시 실행 기기(맥미니 권장), Node.js 22.18 이상
-- Tailscale(원격 접근·Grok 연결용 Funnel), 유료 Grok 플랜(커스텀 커넥터), 알림을 받을 ntfy 앱(선택)
+- Tailscale(원격 접근·Grok 연결용 Funnel), 유료 Grok 플랜(커스텀 커넥터), 알림을 받을 텔레그램 봇(선택)
 - LLM CLI 중 하나 이상: Antigravity(agy), Codex, Claude Code, Ollama
 - 공개 웹 글·PDF 전용. 사내·비공개 정보는 넣지 않는다
 
@@ -44,7 +44,7 @@ pipeline (이 저장소, 코드)          data/ (맥미니 로컬, git 제외)
 | 12:00 · 19:00 · 02:00 | 누락·밀린 항목 분류 + reduce 복구 배치 | Ollama → agy → Codex → Claude |
 | 03:30 | reflect + reweave (증분), 이어서 관계 제안(새로 증류된 글만, 후보로 저장) | Claude (한도면 다음 날로) · 관계 제안은 agy → Codex → Claude |
 | 05:20 | 옛 형식 노트 재증류(`REDISTILL_PER_RUN`을 정한 동안, 남은 출처가 있을 때만) + 새 노트 reflect | agy → Codex → Claude |
-| 08:00 | 일일 상태 + 최근 3일 품질 진단 알림 (ntfy) | 스크립트 |
+| 08:00 | 일일 상태 + 최근 3일 품질 진단 알림 (Telegram) | 스크립트 |
 | 08:10 | 로그인 대기 항목 재시도 | 스크립트 |
 | 09:00 | 기존 출처에 해설 노트 채우기(`EXPLAIN_PER_RUN`을 정한 동안, 해설 없는 출처가 있을 때만) | agy → Codex → Claude, 검수는 Claude → Codex |
 
@@ -88,7 +88,7 @@ tailscale funnel status                      # 4322만 공개됐는지 확인
 
 토큰을 바꾸면(`/ops`) 기존 커넥터는 바로 끊기므로 Grok에서 주소나 키를 다시 넣는다. 토큰은 3~6개월마다, 또는 유출이 의심되면 바로 바꾼다(`/ops`에서 만든 시각이 `.env`의 `MCP_TOKEN_SET_AT`에 남고, 180일이 지나면 `doctor`가 알린다).
 
-**공개 상태 감시.** `serve`는 30분마다 `tailscale funnel status`를 읽어 MCP가 공개돼 있는지, 웹 UI나 다른 서비스가 공개되지 않았는지 보고 상태가 바뀔 때 ntfy로 알린다(08:00 일일 알림과 `doctor`, `/ops`에도 나온다). 고치지는 않는다. 같은 기기에서 다른 작업이 `tailscale serve`를 바꾸다 MCP의 Funnel이 꺼진 적이 있다(2026-11-29). 노트북 등 tailnet 안의 기기에서 보내는 요청은 Funnel을 거치지 않으므로, 그쪽에서 응답이 와도 공개 경로가 살아 있다는 뜻은 아니다. xAI 문서는 ngrok·Cloudflare 터널만 예로 들고, Funnel의 8443 포트와 주소 끝 토큰 방식은 문서에 없다. 처음 등록할 때 실제로 되는지 확인한다.
+**공개 상태 감시.** `serve`는 30분마다 `tailscale funnel status`를 읽어 MCP가 공개돼 있는지, 웹 UI나 다른 서비스가 공개되지 않았는지 보고 상태가 바뀔 때 텔레그램으로 알린다(08:00 일일 알림과 `doctor`, `/ops`에도 나온다). 고치지는 않는다. 같은 기기에서 다른 작업이 `tailscale serve`를 바꾸다 MCP의 Funnel이 꺼진 적이 있다(2026-11-29). 노트북 등 tailnet 안의 기기에서 보내는 요청은 Funnel을 거치지 않으므로, 그쪽에서 응답이 와도 공개 경로가 살아 있다는 뜻은 아니다. xAI 문서는 ngrok·Cloudflare 터널만 예로 들고, Funnel의 8443 포트와 주소 끝 토큰 방식은 문서에 없다. 처음 등록할 때 실제로 되는지 확인한다.
 
 ## ChatGPT 연결 (OpenAI Secure MCP Tunnel)
 ChatGPT 서버는 tailnet 주소에 접근할 수 없고, 고정 토큰(Bearer) 인증도 보내지 못한다(OAuth 또는 인증 없음만 지원). 그래서 OpenAI의 `tunnel-client`가 맥미니에서 MCP를 **로컬 연결(stdio)**로 직접 띄우고, OpenAI 쪽으로 나가는 연결로만 중계한다. 인터넷에 포트를 열지 않는다.
@@ -110,10 +110,10 @@ git clone https://github.com/dataofmen/info-processing.git && cd info-processing
 cp .env.example .env && chmod 600 .env   # PIPELINE_ROLE=production 을 적는다(운영 기기 표시. 없으면 setup.sh·serve가 거부)
 ./scripts/setup.sh             # 의존성·Ollama 모델·초기화·launchd 등록·점검(doctor)
 npm run login                  # 자동화 브라우저 로그인
-vi .env                        # NTFY_TOPIC·NTFY_TOKEN, MCP_PUBLIC_URL (HOST는 127.0.0.1 유지. MCP_TOKEN은 /ops에서 생성)
+vi .env                        # TELEGRAM_BOT_TOKEN·TELEGRAM_CHAT_ID, MCP_PUBLIC_URL (HOST는 127.0.0.1 유지. MCP_TOKEN은 /ops에서 생성)
 ./scripts/connect-github.sh    # (선택) knowledge·assets 비공개 저장소 생성·연결
 ```
-비밀값(ntfy 토픽·토큰, Imgur, MCP 토큰)은 `.env`에만 둔다. `.env`는 git에도 백업에도 들어가지 않는다.
+비밀값(텔레그램 봇 토큰·채팅 ID, Imgur, MCP 토큰)은 `.env`에만 둔다. `.env`는 git에도 백업에도 들어가지 않는다.
 
 ## 코드 반영 (운영 기기)
 ```bash
@@ -124,15 +124,15 @@ vi .env                        # NTFY_TOPIC·NTFY_TOKEN, MCP_PUBLIC_URL (HOST는
 ## 개발용 기기
 코드를 고치고 시험하는 기기(노트북, 또는 운영 기기의 별도 작업 폴더)에서는 운영 서비스를 띄우지 않는다. knowledge에 쓰는 기기는 하나여야 한다.
 - `npm ci`만 하고 `setup.sh`는 실행하지 않는다. `.env`의 `PIPELINE_ROLE`은 비워 둔다. 비어 있으면 `serve`·`setup.sh`·`deploy.sh`가 실행을 거부한다.
-- `.env`를 만든다면 운영 데이터와 섞이지 않게 `STATE_DIR`·`KNOWLEDGE_DIR`·`ASSETS_DIR`·`INDEX_DB`를 시험용 경로로 두고, `NTFY_TOPIC`은 비우고(알림은 로그에만), `GIT_PUSH=0`으로 둔다.
+- `.env`를 만든다면 운영 데이터와 섞이지 않게 `STATE_DIR`·`KNOWLEDGE_DIR`·`ASSETS_DIR`·`INDEX_DB`를 시험용 경로로 두고, `TELEGRAM_BOT_TOKEN`·`TELEGRAM_CHAT_ID`는 비우고(알림은 로그에만), `GIT_PUSH=0`으로 둔다.
 - 화면만 볼 때는 `npm run cli -- web`, 단계 하나를 시험할 때는 `npm run cli -- capture` 같은 개별 명령을 쓴다. 지식 검색은 운영 기기의 MCP에 연결한다("MCP 연결").
 - 흐름: 수정 → `npm test` → PR → 병합 → 운영 기기에서 `./scripts/deploy.sh`.
 
-## 알림 (ntfy)
-일일 상태, 저장 완료, 추출 실패, 재로그인 필요, 단계 오류를 휴대폰 ntfy 앱으로 받는다. `NTFY_TOPIC`이 비면 알림은 로그(`data/serve.log`)에만 남는다.
-1. ntfy 앱 설치 → 계정 생성 → 추측하기 어려운 토픽 이름을 정하고 구독한다(예: `openssl rand -hex 12`). ntfy.sh 공개 서버의 토픽은 이름만 알면 누구나 읽을 수 있다.
-2. ntfy.sh 계정에서 액세스 토큰을 만들고 토픽을 비공개로 예약한다.
-3. `.env`: `NTFY_TOPIC=<토픽>`, `NTFY_TOKEN=tk_...` (직접 운영하는 ntfy 서버라면 `NTFY_URL`도)
+## 알림 (Telegram)
+일일 상태, 저장 완료, 추출 실패, 재로그인 필요, 단계 오류를 텔레그램 Bot API로 받는다(단방향 발송 전용). `TELEGRAM_BOT_TOKEN`이나 `TELEGRAM_CHAT_ID`가 비면 알림은 로그(`data/serve.log`)에만 남는다.
+1. `@BotFather`에서 봇을 만들어 토큰을 발급받는다.
+2. 봇에게 먼저 `/start` 메시지를 보낸 뒤 알림을 받을 채팅 ID를 확인한다.
+3. `.env`: `TELEGRAM_BOT_TOKEN=<봇 토큰>`, `TELEGRAM_CHAT_ID=<채팅 ID>`
 4. `launchctl kickstart -k gui/$(id -u)/com.hm.info-pipeline`
 
 ## 다시 시작
@@ -146,9 +146,9 @@ npm run cli -- doctor                                       # 무엇이 빠졌�
 - 수집만 되고 증류를 기다리던 글은 서비스가 켜지자마자 처리한다. 그날 이미 지난 일정(reflect·일일 알림)은 다시 돌리지 않는다.
 
 ## 자동 백업
-`serve`가 매일 05:00에 `backup`을 돌려 `BACKUP_DIR`(기본 `data/backups`)에 `info-state-날짜-시각.tar.gz`를 만들고, 최근 `BACKUP_KEEP`개(기본 14)만 남긴다. 내용은 아래 "옮기기" 표의 백업 대상과 같다(`.env`·로그인·assets 제외). 맥미니 디스크가 망가져도 남게 하려면 `BACKUP_DIR`을 iCloud Drive처럼 다른 기기로 동기화되는 폴더로 둔다. 경고(push 안 된 커밋 등)가 있으면 ntfy로 알리고, `doctor`는 마지막 백업이 2일보다 오래되면 경고한다.
+`serve`가 매일 05:00에 `backup`을 돌려 `BACKUP_DIR`(기본 `data/backups`)에 `info-state-날짜-시각.tar.gz`를 만들고, 최근 `BACKUP_KEEP`개(기본 14)만 남긴다. 내용은 아래 "옮기기" 표의 백업 대상과 같다(`.env`·로그인·assets 제외). 맥미니 디스크가 망가져도 남게 하려면 `BACKUP_DIR`을 iCloud Drive처럼 다른 기기로 동기화되는 폴더로 둔다. 경고(push 안 된 커밋 등)가 있으면 텔레그램으로 알리고, `doctor`는 마지막 백업이 2일보다 오래되면 경고한다.
 
-macOS는 프로그램이 iCloud Drive 같은 폴더에 처음 접근할 때 화면에 허용 창을 띄우고, 누를 때까지 그 접근을 붙잡아 둔다. 서비스의 `node`가 처음 백업하는 날 이 창이 뜬다. 그래서 자동 백업은 따로 띄운 프로세스에서 돌고, 10분 안에 끝나지 않으면 중단한 뒤 ntfy로 알린다(웹 UI·MCP·일정은 계속 돈다). 알림을 받으면 맥미니 화면에서 "허용"을 누른다. 다음 날 05:00부터 정상으로 돈다(터미널에서 `npm run cli -- backup`으로 만드는 것은 서비스의 허용과 별개다).
+macOS는 프로그램이 iCloud Drive 같은 폴더에 처음 접근할 때 화면에 허용 창을 띄우고, 누를 때까지 그 접근을 붙잡아 둔다. 서비스의 `node`가 처음 백업하는 날 이 창이 뜬다. 그래서 자동 백업은 따로 띄운 프로세스에서 돌고, 10분 안에 끝나지 않으면 중단한 뒤 텔레그램으로 알린다(웹 UI·MCP·일정은 계속 돈다). 알림을 받으면 맥미니 화면에서 "허용"을 누른다. 다음 날 05:00부터 정상으로 돈다(터미널에서 `npm run cli -- backup`으로 만드는 것은 서비스의 허용과 별개다).
 
 ## 옮기기 (다른 기기로)
 | 무엇 | 어디에 | 옮기는 방법 |
@@ -251,7 +251,7 @@ LLM 제품 팀의 평가 담당자가 자기 팀의 회귀 사고를 돌아보�
 | 증류가 제대로 돌고 있다 | 실패 건수 | 3건 연속 실패, 또는 5건 이상 중 30% 초과 실패 |
 | 검수가 실제로 돌았다 | 검수 실행 여부 | 3번 이어서 못 함 |
 
-멈추면 알림(`⛔ 멈춤: 이유`)이 가고, `npm run cli -- retry` 전까지 일정으로는 돌지 않는다. 기록은 웹 UI 운영 화면(`/ops`의 "원자 노트 재증류": 남은 출처, 멈춤 여부, 최근 실행의 증거, 마지막 알림 전송 결과)이나 `redistill --status`로 본다(최근 5회). 알림 토큰이 거절되면 알림은 조용히 사라지므로 `doctor`가 "ntfy 알림"으로 인증 여부를 확인한다. 전수 검수 모델은 `LLM_REVIEW_ORDER`(기본 `claude,codex`), 표본 재검수 모델은 `LLM_AUDIT_ORDER`(기본 `codex,agy:gemini-4-neon-medium,claude`, 증류·전수 검수에 쓴 모델은 건너뜀), 표본 수는 `AUDIT_PER_RUN`(기본 3). `agy:<모델>`·`ollama:<모델>`은 같은 도구를 그 모델로 부른다. 독립성은 이름이 아니라 실제 모델로 가린다: 노트를 쓴 모델에게는 검수를 맡기지 않고, 다른 모델이 없으면 검수하지 못한 것으로 친다. 새로 수집한 글도 같은 전수 검수를 거치며(`REVIEW_ON_DISTILL=0`이면 끔), 검수가 실패하면 `reviewed` 없이 쓴다.
+멈추면 알림(`⛔ 멈춤: 이유`)이 가고, `npm run cli -- retry` 전까지 일정으로는 돌지 않는다. 기록은 웹 UI 운영 화면(`/ops`의 "원자 노트 재증류": 남은 출처, 멈춤 여부, 최근 실행의 증거, 마지막 알림 전송 결과)이나 `redistill --status`로 본다(최근 5회). 알림 토큰이나 채팅이 거절되면 알림은 조용히 사라지므로 `doctor`가 "텔레그램 알림"으로 인증 여부를 확인한다. 전수 검수 모델은 `LLM_REVIEW_ORDER`(기본 `claude,codex`), 표본 재검수 모델은 `LLM_AUDIT_ORDER`(기본 `codex,agy:gemini-4-neon-medium,claude`, 증류·전수 검수에 쓴 모델은 건너뜀), 표본 수는 `AUDIT_PER_RUN`(기본 3). `agy:<모델>`·`ollama:<모델>`은 같은 도구를 그 모델로 부른다. 독립성은 이름이 아니라 실제 모델로 가린다: 노트를 쓴 모델에게는 검수를 맡기지 않고, 다른 모델이 없으면 검수하지 못한 것으로 친다. 새로 수집한 글도 같은 전수 검수를 거치며(`REVIEW_ON_DISTILL=0`이면 끔), 검수가 실패하면 `reviewed` 없이 쓴다.
 
 ```bash
 npm run cli -- redistill --status        # 남은 출처·실패한 출처·멈춤 여부·최근 실행의 증거

@@ -10,17 +10,18 @@ import path from 'node:path';
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'entry-test-'));
 const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 
-const ntfyHits = [];
-let ntfyStatus = 200; // 가짜 ntfy가 돌려줄 상태(토큰 거절을 흉내 낸다)
-const ntfy = http.createServer((req, res) => {
+const tgHits = [];
+let tgStatus = 200; // 가짜 Telegram Bot API가 돌려줄 상태(토큰·채팅 거절을 흉내 낸다)
+const tg = http.createServer((req, res) => {
   let body = '';
   req.on('data', (d) => (body += d));
   req.on('end', () => {
-    if (req.url !== '/v1/account') ntfyHits.push({ url: req.url, auth: req.headers.authorization, body });
-    res.writeHead(ntfyStatus).end('{}');
+    const parsed = body ? JSON.parse(body) : null;
+    if (req.url?.endsWith('/sendMessage')) tgHits.push({ url: req.url, body: parsed });
+    res.writeHead(tgStatus, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: tgStatus >= 200 && tgStatus < 300 }));
   });
 });
-await new Promise((r) => ntfy.listen(0, '127.0.0.1', r));
+await new Promise((r) => tg.listen(0, '127.0.0.1', r));
 
 Object.assign(process.env, {
   STATE_DIR: path.join(tmp, 'state'),
@@ -30,9 +31,9 @@ Object.assign(process.env, {
   HOST: '127.0.0.1',
   MCP_PORT: String(await freePort()),
   MCP_TOKEN: '',
-  NTFY_URL: `http://127.0.0.1:${ntfy.address().port}`,
-  NTFY_TOPIC: 'pipe-test',
-  NTFY_TOKEN: 'tk_test',
+  TELEGRAM_API_URL: `http://127.0.0.1:${tg.address().port}`,
+  TELEGRAM_BOT_TOKEN: '123456:tg_test_token',
+  TELEGRAM_CHAT_ID: '987654321',
   OLLAMA_URL: 'http://127.0.0.1:9',
 });
 
@@ -47,7 +48,7 @@ const { notify } = await import('../src/notify.ts');
 const mcp = mcpHttp();
 test.after(() => {
   mcp.close();
-  ntfy.close();
+  tg.close();
 });
 
 test('only public http(s) URLs can be captured', async () => {
@@ -293,28 +294,40 @@ test('upload body is cut off by bytes read, not by Content-Length', async () => 
   assert.ok(files.some((f) => /^[0-9a-f-]{36}-small\.pdf$/.test(f)), files.join(','));
 });
 
-test('a rejected ntfy token is visible instead of silently dropping alerts', async () => {
+test('a rejected Telegram token or chat is visible instead of silently dropping alerts', async () => {
   const N = await import('../src/notify.ts');
-  assert.deepEqual(await N.checkNtfy(), { ok: true, detail: '토큰 인증됨' });
-  ntfyStatus = 401;
+  assert.deepEqual(await N.checkTelegram(), { ok: true, detail: '봇·채팅 인증됨' });
   try {
-    assert.deepEqual(await N.checkNtfy(), { ok: false, detail: '토큰이 거절됨(401)' });
-    ntfyHits.length = 0;
+    tgStatus = 401;
+    assert.deepEqual(await N.checkTelegram(), { ok: false, detail: '토큰이 거절됨(401)' });
+    tgHits.length = 0;
     await N.notify('멈춤 알림');
-    assert.equal(ntfyHits.length, 1);
+    assert.equal(tgHits.length, 1);
     assert.deepEqual({ ok: N.lastNotify.ok, detail: N.lastNotify.detail }, { ok: false, detail: '전송 실패(401)' });
+
+    tgStatus = 400;
+    assert.deepEqual(await N.checkTelegram(), { ok: false, detail: '채팅 확인 실패(400)' });
   } finally {
-    ntfyStatus = 200;
+    tgStatus = 200;
   }
   await N.notify('다시 됨');
   assert.equal(N.lastNotify.ok, true);
 });
 
-test('notify posts to the ntfy topic with the access token', async () => {
-  ntfyHits.length = 0;
+test('notify posts to Telegram sendMessage with chat_id, clipped text, and no link preview', async () => {
+  tgHits.length = 0;
   await notify('저장됨: 테스트 글');
-  assert.equal(ntfyHits.length, 1);
-  assert.equal(ntfyHits[0].url, '/pipe-test');
-  assert.equal(ntfyHits[0].auth, 'Bearer tk_test');
-  assert.equal(ntfyHits[0].body, '저장됨: 테스트 글');
+  assert.equal(tgHits.length, 1);
+  assert.equal(tgHits[0].url, `/bot${encodeURIComponent('123456:tg_test_token')}/sendMessage`);
+  assert.deepEqual(tgHits[0].body, {
+    chat_id: '987654321',
+    text: '저장됨: 테스트 글',
+    link_preview_options: { is_disabled: true },
+  });
+
+  tgHits.length = 0;
+  await notify('가'.repeat(5000));
+  assert.equal(tgHits.length, 1);
+  assert.equal(tgHits[0].body.text.length, 4000);
+  assert.ok(tgHits[0].body.text.endsWith('...'));
 });
