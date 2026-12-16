@@ -4,7 +4,9 @@
   "description": "Grok(MCP 커넥터)에게 URL을 주면 원문 저장 → AI 증류 → 주제 지도 → 웹 UI·MCP로 꺼내 쓰는 개인 지식 파이프라인",
   "main": "index.js",
   "scripts": {
+    "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.mjs",
+    "check": "npm run typecheck && npm test",
     "cli": "node --env-file-if-exists=.env src/cli.ts",
     "serve": "node --env-file-if-exists=.env src/cli.ts serve",
     "login": "node --env-file-if-exists=.env src/cli.ts login",
@@ -33,5 +35,10 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/dataofmen/info-processing.git"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "fast-check": "^4.11.0",
+    "typescript": "^7.0.2"
   }
 }

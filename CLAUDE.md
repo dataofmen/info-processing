@@ -6,11 +6,13 @@ Personal knowledge pipeline: a URL handed to Grok (custom MCP connector calling 
 
 ## Commands
 
-TypeScript runs directly via Node's type stripping (Node ≥ 22.18). There is no build step, no `tsc`, and no linter.
+TypeScript runs directly via Node's type stripping (Node ≥ 22.18) with no emit/build step. Static type checking runs via `npm run typecheck` (`tsc --noEmit` with `strict`, `erasableSyntaxOnly`, `verbatimModuleSyntax`).
 
 ```bash
 npm ci
-npm test                                   # node --test tests/*.test.mjs (same as CI)
+npm run check                              # npm run typecheck && npm test (same as CI)
+npm run typecheck                          # tsc --noEmit (strict + Node type-stripping guard)
+npm test                                   # node --test tests/*.test.mjs (includes boundaries.pbt)
 node --test tests/cli-tool.test.mjs        # single test file
 node --test --test-name-pattern 'either order' tests/cli-tool.test.mjs   # single test
 
@@ -24,7 +26,7 @@ npm run mcp              # MCP over stdio
 
 All npm scripts load `.env` via `--env-file-if-exists`. Data defaults to `./data/` (git-ignored); see `.env.example` for paths, ports and LLM provider order.
 
-Run `npm test` before committing changes to `src/cli-tool.ts`, the agy argv in `src/llm/runners.ts`, `tests/`, the `test` script, or `.github/workflows/test.yml` (from `.cursor/skills/info-processing-verify`).
+Run `npm run check` before committing changes to `src/`, `tests/`, `package.json`, `tsconfig.json`, or `.github/workflows/test.yml` (see `.agents/skills/info-processing-verify/SKILL.md`).
 
 ## Architecture
 

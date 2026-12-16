@@ -67,10 +67,12 @@ const NAMED_REF: Record<string, string> = { colon: ':', tab: '\t', newline: '\n'
  * 스킴이 없거나(상대 경로) http·https·mailto 인 주소만 링크로 둔다. javascript:·data: 등은 막는다.
  * 브라우저처럼 문자 참조(&#58; &colon;)를 풀고 제어 문자·공백을 지운 뒤에 본다(javascript&#58;… 우회 방지).
  */
+const safeCodePoint = (n: number) => String.fromCodePoint(Number.isInteger(n) && n > 0 && n <= 0x10ffff ? n : 0xfffd);
+
 export const safeHref = (href: unknown) => {
   const h = String(href ?? '')
-    .replace(/&#x([0-9a-f]+);?/gi, (_, x) => String.fromCodePoint(parseInt(x, 16) || 0xfffd))
-    .replace(/&#(\d+);?/g, (_, d) => String.fromCodePoint(Number(d) || 0xfffd))
+    .replace(/&#x([0-9a-f]+);?/gi, (_, x) => safeCodePoint(parseInt(x, 16)))
+    .replace(/&#(\d+);?/g, (_, d) => safeCodePoint(Number(d)))
     .replace(/&([a-z]+);/gi, (all, n) => NAMED_REF[n.toLowerCase()] ?? all)
     .replace(/[\u0000-\u0020\u007f]/g, '');
   const scheme = h.match(/^([^/?#]*?):/)?.[1];
@@ -427,7 +429,7 @@ app.post('/ops/candidates/:id', async (c) => {
  * 라벨·구절은 AI·웹 글에서 온 것이라 글자 그대로 보여 준다.
  */
 const REL_STATUS: Record<string, string> = { pending: '검토 대기', approved: '승인됨', rejected: '거절됨' };
-const relPage = (inner: string, status = 200) => [layout('관계 후보', inner, { active: '/ops' }), status] as const;
+const relPage = (inner: string, status: 200 | 400 = 200) => [layout('관계 후보', inner, { active: '/ops' }), status] as const;
 app.get('/ops/relations', (c) => {
   const status = ['pending', 'approved', 'rejected'].includes(c.req.query('status') || '') ? c.req.query('status')! : 'pending';
   const all = R.listRelationCandidates();

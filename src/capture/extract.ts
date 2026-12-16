@@ -97,7 +97,7 @@ export async function fromFxTwitter(url: string): Promise<Extracted> {
   if (!m) throw new Error('X 상태 URL 아님');
   const r = await fetch(`https://api.fxtwitter.com/${m[1]}/status/${m[2]}`, { signal: AbortSignal.timeout(20000) });
   if (!r.ok) throw new Error(`FxTwitter ${r.status}`);
-  const t: any = (await r.json()).tweet;
+  const t: any = ((await r.json()) as { tweet?: any }).tweet;
   if (!t) throw new Error('FxTwitter 응답에 글 없음');
   const media = (x: any) =>
     [...(x.media?.photos || []).map((p: any) => `![](${p.url})`), ...(x.media?.videos || []).map((v: any) => `![영상 썸네일](${v.thumbnail_url})\n[영상](${v.url})`)].join('\n\n');
