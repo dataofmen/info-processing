@@ -11,7 +11,7 @@ import * as Q from './queue.ts';
 import { lockHeld, repoInfo } from './util.ts';
 import { latestBackup } from './backup.ts';
 import { checkExposure } from './exposure.ts';
-import { checkNtfy } from './notify.ts';
+import { checkTelegram } from './notify.ts';
 import { redistillStatus, redistillTargets } from './stages/redistill.ts';
 import { explainStatus, explainTargets } from './stages/explain.ts';
 import { effortsOff, readEfforts, vaultSyncAge } from './efforts.ts';
@@ -32,8 +32,8 @@ function secrets(): Check[] {
   const out: Check[] = [];
   out.push(fs.existsSync(env) ? { level: 'ok', name: '.env', detail: '있음' } : { level: 'fail', name: '.env', detail: '없음', fix: 'cp .env.example .env 후 값 채우기' });
   const item = (name: string, set: boolean, level: Level, fix: string): Check => ({ level: set ? 'ok' : level, name, detail: set ? '설정됨' : '비어 있음', fix: set ? undefined : fix });
-  out.push(item('NTFY_TOPIC', !!config.ntfy.topic, 'warn', '.env에 ntfy 토픽(추측하기 어려운 이름). 없으면 알림이 로그에만 남음'));
-  if (config.ntfy.topic) out.push(item('NTFY_TOKEN', !!config.ntfy.token, 'warn', '.env에 ntfy 액세스 토큰. 공개 서버(ntfy.sh)는 토픽 이름만 알면 누구나 읽고 쓸 수 있음'));
+  out.push(item('TELEGRAM_BOT_TOKEN', !!config.telegram.botToken, 'warn', '.env에 텔레그램 봇 토큰. 없으면 알림이 로그에만 남음'));
+  if (config.telegram.botToken || config.telegram.chatId) out.push(item('TELEGRAM_CHAT_ID', !!config.telegram.chatId, 'warn', '.env에 텔레그램 채팅 ID. 비어 있으면 알림이 로그에만 남음'));
   out.push(item('MCP_TOKEN', !!config.mcpToken, 'warn', '웹 UI 운영 화면에서 새 토큰 생성. 없으면 MCP HTTP가 모든 요청을 거부(Grok 커넥터·원격 Claude Code 불가, stdio는 가능)'));
   if (config.mcpToken) {
     const days = config.mcpTokenSetAt ? (Date.now() - Date.parse(config.mcpTokenSetAt)) / 86400000 : NaN;
@@ -152,11 +152,11 @@ export async function doctor(): Promise<Check[]> {
   return [nodeVersion(), ...secrets(), ...(await alerts()), ...repos(), ...state(), ...redistill(), ...explainers(), vault(), ...(await tools()), ...service(), ...exposure];
 }
 
-/** 알림이 실제로 가는가. 토큰이 거절되면 멈춤·상태 알림이 모두 사라진다 */
+/** 알림이 실제로 가는가. 토큰·채팅이 거절되면 멈춤·상태 알림이 모두 사라진다 */
 async function alerts(): Promise<Check[]> {
-  const r = await checkNtfy();
+  const r = await checkTelegram();
   if (!r) return [];
-  return [{ level: r.ok ? 'ok' : 'warn', name: 'ntfy 알림', detail: r.detail, fix: r.ok ? undefined : 'ntfy 계정에서 액세스 토큰을 새로 만들어 .env의 NTFY_TOKEN을 바꾼 뒤 재시작. 그동안 상태는 웹 UI 운영 화면에서 본다' }];
+  return [{ level: r.ok ? 'ok' : 'warn', name: '텔레그램 알림', detail: r.detail, fix: r.ok ? undefined : '.env의 TELEGRAM_BOT_TOKEN·TELEGRAM_CHAT_ID를 확인하고 봇과 대화를 시작한 뒤 재시작. 그동안 상태는 웹 UI 운영 화면에서 본다' }];
 }
 
 /** 옛 형식 노트 재증류의 진행과 멈춤 여부 */

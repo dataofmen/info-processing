@@ -36,7 +36,8 @@ Object.assign(process.env, {
   REVIEW_ON_DISTILL: '0',
   EXPLAIN_TIERS: 'off', // 해설 노트는 tests/explain.test.mjs에서 본다
   MCP_TOKEN: '',
-  NTFY_TOPIC: '',
+  TELEGRAM_BOT_TOKEN: '',
+  TELEGRAM_CHAT_ID: '',
 });
 
 const { config } = await import('../src/config.ts');

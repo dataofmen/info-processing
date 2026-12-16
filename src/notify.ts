@@ -1,45 +1,91 @@
+import http from 'node:http';
+import https from 'node:https';
 import { config } from './config.ts';
 import { log } from './util.ts';
 
 /**
- * ntfy로 휴대폰에 푸시한다(파이프라인 어디서든). 토픽이 없으면 로그에만 남긴다.
- * ntfy.sh 공개 서버의 토픽은 이름만 알면 누구나 읽으므로, 추측하기 어려운 토픽 + 액세스 토큰을 쓴다.
+ * Telegram Bot API로 휴대폰에 푸시한다(파이프라인 어디서든). 토큰 또는 채팅 ID가 없으면 로그에만 남긴다.
  */
 /** 이 프로세스가 마지막으로 보낸 알림의 결과. 운영 화면이 "알림이 실제로 가고 있는가"를 보여 주는 데 쓴다 */
 export let lastNotify: { at: string; ok: boolean; detail: string } | null = null;
 const record = (ok: boolean, detail: string) => (lastNotify = { at: new Date().toISOString(), ok, detail });
 
+const MAX_TEXT = 4000;
+const safeErr = (e: unknown, token: string) => {
+  let msg = String((e as any)?.message || (e as any)?.code || e);
+  if (token) msg = msg.replaceAll(token, '***').replaceAll(encodeURIComponent(token), '***');
+  return msg.slice(0, 80);
+};
+
+// api.telegram.org은 IPv4·IPv6을 함께 돌려주며, 한국에서 IPv4 연결이 ~250ms 안팎이라
+// Node 기본 autoSelectFamilyAttemptTimeout(250ms)에 걸려 ETIMEDOUT이 잦다. 여유를 둔다.
+function telegramPost(method: string, payload: Record<string, unknown>, timeoutMs: number): Promise<{ status: number; ok: boolean }> {
+  const { apiUrl, botToken } = config.telegram;
+  const u = new URL(`${apiUrl}/bot${encodeURIComponent(botToken)}/${method}`);
+  const body = Buffer.from(JSON.stringify(payload), 'utf8');
+  const mod = u.protocol === 'https:' ? https : http;
+  return new Promise((resolve, reject) => {
+    const req = mod.request(
+      u,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': body.length },
+        autoSelectFamily: true,
+        autoSelectFamilyAttemptTimeout: 2000,
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('error', reject);
+        res.on('end', () => {
+          const status = res.statusCode ?? 0;
+          let parsed: { ok?: boolean } | null = null;
+          try {
+            parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          } catch {}
+          resolve({ status, ok: status >= 200 && status < 300 && parsed?.ok === true });
+        });
+      },
+    );
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
 /**
- * 알림을 보내지 않고 토큰이 받아들여지는지만 확인한다(doctor용). 토픽·토큰이 없으면 null.
- * 토큰이 거절되면 알림은 조용히 사라지므로(로그 한 줄뿐) 점검에서 드러나게 한다.
+ * 알림을 보내지 않고 봇 토큰과 채팅 접근이 받아들여지는지만 확인한다(doctor용). 설정이 비면 null.
+ * 토큰·채팅이 거절되면 알림은 조용히 사라지므로(로그 한 줄뿐) 점검에서 드러나게 한다.
  */
-export async function checkNtfy(): Promise<{ ok: boolean; detail: string } | null> {
-  const { url, topic, token } = config.ntfy;
-  if (!topic || !token) return null;
+export async function checkTelegram(): Promise<{ ok: boolean; detail: string } | null> {
+  const { botToken, chatId } = config.telegram;
+  if (!botToken || !chatId) return null;
   try {
-    const r = await fetch(`${url}/v1/account`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) });
-    if (r.ok) return { ok: true, detail: '토큰 인증됨' };
-    return { ok: false, detail: r.status === 401 || r.status === 403 ? `토큰이 거절됨(${r.status})` : `확인 실패(${r.status})` };
-  } catch (e: any) {
-    return { ok: false, detail: `확인 실패(${String(e.message).slice(0, 80)})` };
+    const r = await telegramPost('getChat', { chat_id: chatId }, 8000);
+    if (r.ok) return { ok: true, detail: '봇·채팅 인증됨' };
+    if (r.status === 401) return { ok: false, detail: '토큰이 거절됨(401)' };
+    if (r.status === 400 || r.status === 403) return { ok: false, detail: `채팅 확인 실패(${r.status})` };
+    return { ok: false, detail: `확인 실패(${r.status})` };
+  } catch (e) {
+    return { ok: false, detail: `확인 실패(${safeErr(e, botToken)})` };
   }
 }
 
 export async function notify(text: string) {
-  const { url, topic, token } = config.ntfy;
-  if (!topic) {
+  const { botToken, chatId } = config.telegram;
+  if (!botToken || !chatId) {
     log('[알림]', text.replace(/\n/g, ' | '));
     return;
   }
-  // HTTP 헤더에는 ASCII만 들어가므로 한국어 내용은 본문으로만 보낸다
-  const headers: Record<string, string> = { 'content-type': 'text/plain; charset=utf-8', title: 'info-pipeline' };
-  if (token) headers.authorization = `Bearer ${token}`;
+  const clipped = text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT - 3)}...` : text;
+  const payload = { chat_id: chatId, text: clipped, link_preview_options: { is_disabled: true } };
   try {
-    const r = await fetch(`${url}/${encodeURIComponent(topic)}`, { method: 'POST', headers, body: text, signal: AbortSignal.timeout(10000) });
-    if (!r.ok) log('ntfy 전송 실패', r.status);
+    const r = await telegramPost('sendMessage', payload, 10000);
+    if (!r.ok) log('telegram 전송 실패', r.status);
     record(r.ok, r.ok ? '전송됨' : `전송 실패(${r.status})`);
-  } catch (e: any) {
-    log('ntfy 전송 실패', e.message);
-    record(false, `전송 실패(${String(e.message).slice(0, 80)})`);
+  } catch (e) {
+    const err = safeErr(e, botToken);
+    log('telegram 전송 실패', err);
+    record(false, `전송 실패(${err})`);
   }
 }
