@@ -150,8 +150,22 @@ export async function withLock<T>(name: string, fn: () => Promise<T>): Promise<T
 }
 
 // ---------- git ----------
-function git(cwd: string, args: string[]) {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env });
+}
+
+/**
+ * 파이프라인의 자동 push. GIT_PUSH=1이 소유자의 승인이므로 전역 gated-ship pre-push 훅에
+ * T3_ALLOW_PUSH=1을 넘긴다. 훅의 main 삭제·강제 push 차단은 그대로 적용된다.
+ */
+export function pushEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return { ...base, T3_ALLOW_PUSH: '1' };
+}
+
+/** push 실패 이유: git/훅이 stderr에 남긴 첫 줄. 없으면 에러 메시지 첫 줄. */
+export function pushFailureReason(e: { message?: string; stderr?: unknown }): string {
+  const line = String(e.stderr ?? '').split('\n').map((l) => l.trim()).find(Boolean);
+  return line || e.message?.split('\n')[0] || '알 수 없는 오류';
 }
 
 export type RepoInfo = { dir: string; git: boolean; head?: string; branch?: string; remote?: string; ahead?: number; dirty: number };
@@ -192,9 +206,9 @@ export function gitCommit(dir: string, message: string, paths: string[] = []): b
   git(dir, ['-c', 'user.name=info-pipeline', '-c', 'user.email=pipeline@localhost', 'commit', '-q', '-m', message, ...spec]);
   if (config.gitPush) {
     try {
-      git(dir, ['push', '-q']);
+      git(dir, ['push', '-q'], pushEnv());
     } catch (e: any) {
-      log('push 실패(다음 실행에서 재시도):', e.message?.split('\n')[0]);
+      log('push 실패(다음 실행에서 재시도):', pushFailureReason(e));
     }
   }
   return true;
