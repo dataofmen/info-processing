@@ -89,7 +89,7 @@ export async function captureOne(item: Q.Item): Promise<boolean> {
     gitCommit(config.knowledgeDir, `capture: ${item.id} ${x.title.slice(0, 60)}`);
     Object.assign(item, { status: 'captured', raw: rel, title: x.title, error: undefined });
     Q.save(item);
-    await notify(capturedMessage({ title: x.title, platform: item.platform, author: x.author, images: images.length, partial: quality === 'partial' }));
+    await notify(capturedMessage({ title: x.title, platform: item.platform, author: x.author, images: images.length, partial: quality === 'partial' }, { web: config.webUrl, id: item.id }));
     return true;
   } catch (e: any) {
     if (e instanceof LoginRequired) {

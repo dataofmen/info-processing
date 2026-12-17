@@ -9,7 +9,7 @@ import { judgeNotes, splitSentences } from '../audit.ts';
 import { connectExplainer, explainerExists, explainerRel, writeExplainer, type Explained } from '../explain.ts';
 import { explain } from './explain.ts';
 import { notify } from '../notify.ts';
-import { processedMessage, type SourceInfo } from '../notify-text.ts';
+import { processedMessage, type Links, type SourceInfo } from '../notify-text.ts';
 import { DISTILL_VERSION, MAX_QUOTE, evidenceInRaw, forLlm, isClaimSentence, lintClaim, mainLength, maxClaims, normalizeClaim, numbersNotInRaw, renderClaim, splitForLlm, type Claim, type Quote } from '../distill.ts';
 
 function selfFile(name: string) {
@@ -493,6 +493,12 @@ function sourceOf(item: Q.Item, data?: { title?: string; author?: string }): Sou
   return { title: item.title || data?.title || item.url, platform: item.platform, author: data?.author };
 }
 
+/** 알림 링크 재료. 원자 노트는 writeReduced가 쓴 notes/<이름>.md에서 이름을 얻는다(제목과 파일 이름이 다를 수 있다) */
+function linksOf(item: Q.Item, written: string[] = []): Links {
+  const claimNames = written.filter((p) => /^notes\/[^/]+\.md$/.test(p)).map((p) => path.basename(p, '.md'));
+  return { web: config.webUrl, id: item.id, claimNames };
+}
+
 export async function runProcess() {
   const items = Q.all().filter((i) => i.status === 'captured' || i.status === 'triaged' || (i.status === 'waiting' && (i.waiting_stage === 'captured' || i.waiting_stage === 'triaged')));
   if (!items.length) return 0;
@@ -508,7 +514,7 @@ export async function runProcess() {
       if (item.tier === 'archive') {
         Object.assign(item, { status: 'done' });
         Q.save(item);
-        await notify(processedMessage(sourceOf(item), { kind: 'archive' }));
+        await notify(processedMessage(sourceOf(item), { kind: 'archive' }, linksOf(item)));
         continue;
       }
       const deep = item.tier === 'deep';
@@ -521,8 +527,9 @@ export async function runProcess() {
         log(`reduce ${item.id}: 뽑을 주장 없음 → light (${r.value.no_claims_reason || '이유 없음'})`);
       }
       let explained = await tryExplain(item, raw, r.value);
+      let written: string[] = [];
       try {
-        const written = writeReduced(item, raw, r.value, r.provider);
+        written = writeReduced(item, raw, r.value, r.provider);
         const problems = verifyAll({ only: written });
         if (problems.length) throw new Error(`verify 실패(되돌림): ${problems.slice(0, 3).join(' / ')}`);
         if (explained && !addExplainer(item.id, written, explained)) explained = undefined;
@@ -538,7 +545,7 @@ export async function runProcess() {
       Q.save(item);
       done++;
       log(`reduce ${item.id} → ${r.value.claims.length}개 노트 (${r.provider})${explained ? ` · 해설 노트 (${explained.provider})` : ''}`);
-      await notify(processedMessage(sourceOf(item, raw.data), { kind: 'notes', claims: r.value.claims.length, explainer: !!explained, demoted }));
+      await notify(processedMessage(sourceOf(item, raw.data), { kind: 'notes', claims: r.value.claims.length, explainer: !!explained, demoted }, linksOf(item, written)));
     } catch (e: any) {
       if (e instanceof LimitError) {
         Object.assign(item, { status: 'waiting', waiting_stage: item.status === 'waiting' ? item.waiting_stage : item.status, error: e.message });
@@ -549,7 +556,7 @@ export async function runProcess() {
       log('process 실패', item.id, e.message);
       Object.assign(item, { status: 'failed', error: e.message });
       Q.save(item);
-      await notify(processedMessage(sourceOf(item), { kind: 'failed', error: String(e.message) }));
+      await notify(processedMessage(sourceOf(item), { kind: 'failed', error: String(e.message) }, linksOf(item)));
     }
   }
   return done;

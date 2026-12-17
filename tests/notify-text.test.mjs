@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const { sourceLabel, capturedMessage, processedMessage } = await import('../src/notify-text.ts');
+const { sourceLabel, capturedMessage, processedMessage, noteUrl } = await import('../src/notify-text.ts');
 
 test('sourceLabel turns mechanical X titles into "@handle의 X 게시물"', () => {
   // defuddle:twitter 실제 수집 예(20261217-x-15ce439b)
@@ -39,4 +39,27 @@ test('processedMessage reports notes, source-only, archive and failure', () => {
   const f = processedMessage(s, { kind: 'failed', error: 'verify 실패(되돌림): x' });
   assert.match(f, /^❌ 노트 작성 실패: @alphatrends의 X 게시물\nverify 실패/);
   assert.match(f, /retry/);
+});
+
+test('links point at the web UI note pages and are left out without WEB_URL', () => {
+  const s = { title: 'Post by @alphatrends on X', platform: 'x', author: '@alphatrends' };
+  const web = 'https://box.ts.net:4321';
+  const id = '20261217-x-15ce439b';
+  assert.equal(noteUrl(web, '한글 노트'), 'https://box.ts.net:4321/n/%ED%95%9C%EA%B8%80%20%EB%85%B8%ED%8A%B8');
+  assert.equal(noteUrl('', 'x'), undefined);
+
+  assert.match(capturedMessage({ ...s, images: 1 }, { web, id }), /\n🔗 원문: https:\/\/box\.ts\.net:4321\/n\/20261217-x-15ce439b\.raw$/);
+  assert.doesNotMatch(capturedMessage({ ...s, images: 1 }, { id }), /🔗/, 'no WEB_URL, no links');
+
+  const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+  const m = processedMessage(s, { kind: 'notes', claims: 7, explainer: true }, { web, id, claimNames: names });
+  assert.ok(m.includes(`🔗 해설: ${web}/n/${id}.explainer`));
+  assert.ok(m.includes(`🔗 출처 노트: ${web}/n/${id}`));
+  assert.ok(m.includes(`· e\n  ${web}/n/e`) && !m.includes(`${web}/n/f`), 'at most 5 claim links');
+  assert.match(m, /외 2개는 출처 노트에서/);
+
+  const light = processedMessage(s, { kind: 'notes', claims: 0, explainer: false }, { web, id, claimNames: [] });
+  assert.doesNotMatch(light, /해설:|원자 노트:/, 'no links to notes that were not written');
+  assert.ok(processedMessage(s, { kind: 'archive' }, { web, id }).endsWith(`🔗 원문: ${web}/n/${id}.raw`));
+  assert.ok(processedMessage(s, { kind: 'failed', error: 'x' }, { web, id }).endsWith(`🔗 원문: ${web}/n/${id}.raw`));
 });

@@ -31,6 +31,8 @@ export const config = {
   /** 1이면 주소 끝 토큰(/mcp/<token>)도 받는다. 기본은 끔: 주소에 든 토큰은 기록·화면에 남기 쉽다. 헤더를 못 보내는 커넥터만 켠다 */
   mcpPathToken: env.MCP_PATH_TOKEN === '1',
   mcpPublicUrl: env.MCP_PUBLIC_URL || '',
+  /** 알림에 넣을 웹 UI 주소(예: https://<기기>.ts.net:4321). tailnet 안에서만 열린다. 비면 알림에 링크를 넣지 않는다 */
+  webUrl: /^https?:\/\//.test(env.WEB_URL || '') ? (env.WEB_URL as string).replace(/\/+$/, '') : '',
   /** 알림(Telegram). 토큰 또는 채팅 ID가 비면 알림은 로그에만 남는다 */
   telegram: {
     apiUrl: (env.TELEGRAM_API_URL || 'https://api.telegram.org').replace(/\/+$/, ''),
