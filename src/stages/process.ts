@@ -493,6 +493,18 @@ function sourceOf(item: Q.Item, data?: { title?: string; author?: string }): Sou
   return { title: item.title || data?.title || item.url, platform: item.platform, author: data?.author };
 }
 
+/** 알림은 부가 기능이다. 문구를 만들다 실패해도 이미 커밋한 글을 failed로 바꾸지 않는다 */
+async function notifyProcessed(make: () => string) {
+  let text: string;
+  try {
+    text = make();
+  } catch (e: any) {
+    log('알림 문구 생성 실패(처리 결과에는 영향 없음):', String(e?.message).slice(0, 160));
+    return;
+  }
+  await notify(text);
+}
+
 /** 알림 링크 재료. 원자 노트는 writeReduced가 쓴 notes/<이름>.md에서 이름을 얻는다(제목과 파일 이름이 다를 수 있다) */
 function linksOf(item: Q.Item, written: string[] = []): Links {
   const claimNames = written.filter((p) => /^notes\/[^/]+\.md$/.test(p)).map((p) => path.basename(p, '.md'));
@@ -514,7 +526,7 @@ export async function runProcess() {
       if (item.tier === 'archive') {
         Object.assign(item, { status: 'done' });
         Q.save(item);
-        await notify(processedMessage(sourceOf(item), { kind: 'archive' }, linksOf(item)));
+        await notifyProcessed(() => processedMessage(sourceOf(item), { kind: 'archive' }, linksOf(item)));
         continue;
       }
       const deep = item.tier === 'deep';
@@ -545,7 +557,7 @@ export async function runProcess() {
       Q.save(item);
       done++;
       log(`reduce ${item.id} → ${r.value.claims.length}개 노트 (${r.provider})${explained ? ` · 해설 노트 (${explained.provider})` : ''}`);
-      await notify(processedMessage(sourceOf(item, raw.data), { kind: 'notes', claims: r.value.claims.length, explainer: !!explained, demoted }, linksOf(item, written)));
+      await notifyProcessed(() => processedMessage(sourceOf(item, raw.data), { kind: 'notes', claims: r.value.claims.length, explainer: !!explained, demoted }, linksOf(item, written)));
     } catch (e: any) {
       if (e instanceof LimitError) {
         Object.assign(item, { status: 'waiting', waiting_stage: item.status === 'waiting' ? item.waiting_stage : item.status, error: e.message });
@@ -556,7 +568,7 @@ export async function runProcess() {
       log('process 실패', item.id, e.message);
       Object.assign(item, { status: 'failed', error: e.message });
       Q.save(item);
-      await notify(processedMessage(sourceOf(item), { kind: 'failed', error: String(e.message) }, linksOf(item)));
+      await notifyProcessed(() => processedMessage(sourceOf(item), { kind: 'failed', error: String(e.message) }, linksOf(item)));
     }
   }
   return done;

@@ -27,7 +27,8 @@ export function capturedMessage(s: SourceInfo & { images: number; partial?: bool
 
 /** 웹 UI의 노트 주소. web이 비면 링크를 만들지 않는다 */
 export function noteUrl(web: string | undefined, name: string): string | undefined {
-  return web ? `${web}/n/${encodeURIComponent(name)}` : undefined;
+  // 잘린 서로게이트(slugify가 60자에서 이모지를 반으로 자름)는 파일 시스템처럼 U+FFFD로 바꿔야 encodeURIComponent가 던지지 않는다
+  return web ? `${web}/n/${encodeURIComponent(name.toWellFormed())}` : undefined;
 }
 
 /** 링크를 만들 재료: 웹 UI 주소와 글 id. 원자 노트는 파일 이름(확장자 없음)을 준다 */

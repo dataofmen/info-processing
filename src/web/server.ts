@@ -306,7 +306,8 @@ ${sections || '<p class="muted">활성 에포트(type: effort, status: active)�
 });
 
 app.get('/n/:name', (c) => {
-  const d = S.getDoc(decodeURIComponent(c.req.param('name')));
+  // Hono가 이미 한 번 디코딩한다. 다시 풀면 이름에 든 %(예: "-46%")에서 URIError가 난다
+  const d = S.getDoc(c.req.param('name'));
   if (!d) return c.html(layout('없음', '<div class="empty"><h2>노트를 찾을 수 없습니다</h2></div>'), 404);
   const fm = d.data || {};
   const back = S.backlinks(d.path);

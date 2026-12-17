@@ -47,6 +47,9 @@ test('links point at the web UI note pages and are left out without WEB_URL', ()
   const id = '20261217-x-15ce439b';
   assert.equal(noteUrl(web, '한글 노트'), 'https://box.ts.net:4321/n/%ED%95%9C%EA%B8%80%20%EB%85%B8%ED%8A%B8');
   assert.equal(noteUrl('', 'x'), undefined);
+  // slugify가 60자에서 이모지를 반으로 자르면 외톨이 서로게이트가 남는다. 파일 이름처럼 U+FFFD로 바꿔 인코딩한다
+  const cut = ('가'.repeat(59) + '😀다').slice(0, 60);
+  assert.equal(noteUrl(web, cut), `${web}/n/${encodeURIComponent('가'.repeat(59) + '\uFFFD')}`);
 
   assert.match(capturedMessage({ ...s, images: 1 }, { web, id }), /\n🔗 원문: https:\/\/box\.ts\.net:4321\/n\/20261217-x-15ce439b\.raw$/);
   assert.doesNotMatch(capturedMessage({ ...s, images: 1 }, { id }), /🔗/, 'no WEB_URL, no links');

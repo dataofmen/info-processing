@@ -600,5 +600,7 @@ test('the web UI lists explainers and shows one with its links', async () => {
   const page = await (await app.request(`/n/${deepId}.explainer`)).text();
   assert.ok(page.includes('한눈에 보기') && page.includes(`href="/n/${deepId}"`) && page.includes(`href="/n/${deepId}.raw"`));
   assert.match(await (await app.request('/')).text(), /해설 노트/);
+  // 이름에 %가 든 노트(예: "-46% 하락") 주소를 두 번 디코딩하면 URIError로 500이 났다
+  assert.equal((await app.request(`/n/${encodeURIComponent('고점 대비 -46% 하락')}`)).status, 404);
   assert.match(await (await app.request(`/search?q=${encodeURIComponent('자동 채점기')}&type=explainer`)).text(), /t-explainer/);
 });
