@@ -42,6 +42,7 @@ Object.assign(process.env, {
   MCP_TOKEN: '',
   TELEGRAM_BOT_TOKEN: '',
   TELEGRAM_CHAT_ID: '',
+  WEB_URL: 'https://box.example.ts.net:4321/',
 });
 
 const { config } = await import('../src/config.ts');
@@ -160,6 +161,10 @@ test('distilling writes a note with context, verified evidence, limits and a que
     console.error = orig;
   }
   assert.ok(logged.some((l) => /\[알림\] 📝 노트 작성 완료: .+ \| 원자 노트 1개/.test(l)), `reduce sends a completion notice: ${logged.join(' / ')}`);
+  const notice = logged.find((l) => l.includes('📝 노트 작성 완료')) || '';
+  const claimUrl = `https://box.example.ts.net:4321/n/${encodeURIComponent('실패 유형 분류가 자동 채점보다 먼저다')}`;
+  assert.ok(notice.includes(`🔗 출처 노트: https://box.example.ts.net:4321/n/${id}`), `links the source note: ${notice}`);
+  assert.ok(notice.includes(claimUrl), `links the written claim by its file name: ${notice}`);
   assert.equal(prompts.length, 1);
   assert.match(prompts[0], /최대 2개/, 'the cap is told to the model');
 
