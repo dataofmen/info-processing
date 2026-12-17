@@ -8,6 +8,8 @@ import { verifyAll } from '../verify.ts';
 import { judgeNotes, splitSentences } from '../audit.ts';
 import { connectExplainer, explainerExists, explainerRel, writeExplainer, type Explained } from '../explain.ts';
 import { explain } from './explain.ts';
+import { notify } from '../notify.ts';
+import { processedMessage, type SourceInfo } from '../notify-text.ts';
 import { DISTILL_VERSION, MAX_QUOTE, evidenceInRaw, forLlm, isClaimSentence, lintClaim, mainLength, maxClaims, normalizeClaim, numbersNotInRaw, renderClaim, splitForLlm, type Claim, type Quote } from '../distill.ts';
 
 function selfFile(name: string) {
@@ -479,6 +481,18 @@ async function tryExplain(item: Q.Item, raw: { data: any; body: string }, r: Red
   }
 }
 
+/** 알림 문구용 글 정보. 큐에는 작성자가 없어서 원문 frontmatter가 있으면 그것을 쓴다. */
+function sourceOf(item: Q.Item, data?: { title?: string; author?: string }): SourceInfo {
+  if (!data && item.raw) {
+    try {
+      data = rawText(item).data;
+    } catch {
+      // 원문을 못 읽어도 알림은 큐 정보로 보낸다
+    }
+  }
+  return { title: item.title || data?.title || item.url, platform: item.platform, author: data?.author };
+}
+
 export async function runProcess() {
   const items = Q.all().filter((i) => i.status === 'captured' || i.status === 'triaged' || (i.status === 'waiting' && (i.waiting_stage === 'captured' || i.waiting_stage === 'triaged')));
   if (!items.length) return 0;
@@ -494,6 +508,7 @@ export async function runProcess() {
       if (item.tier === 'archive') {
         Object.assign(item, { status: 'done' });
         Q.save(item);
+        await notify(processedMessage(sourceOf(item), { kind: 'archive' }));
         continue;
       }
       const deep = item.tier === 'deep';
@@ -522,6 +537,7 @@ export async function runProcess() {
       Q.save(item);
       done++;
       log(`reduce ${item.id} → ${r.value.claims.length}개 노트 (${r.provider})${explained ? ` · 해설 노트 (${explained.provider})` : ''}`);
+      await notify(processedMessage(sourceOf(item, raw.data), { kind: 'notes', claims: r.value.claims.length, explainer: !!explained }));
     } catch (e: any) {
       if (e instanceof LimitError) {
         Object.assign(item, { status: 'waiting', waiting_stage: item.status === 'waiting' ? item.waiting_stage : item.status, error: e.message });
@@ -532,6 +548,7 @@ export async function runProcess() {
       log('process 실패', item.id, e.message);
       Object.assign(item, { status: 'failed', error: e.message });
       Q.save(item);
+      await notify(processedMessage(sourceOf(item), { kind: 'failed', error: String(e.message) }));
     }
   }
   return done;
