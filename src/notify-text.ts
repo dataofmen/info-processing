@@ -25,7 +25,7 @@ export function capturedMessage(s: SourceInfo & { images: number; partial?: bool
 }
 
 export type ProcessOutcome =
-  | { kind: 'notes'; claims: number; explainer: boolean }
+  | { kind: 'notes'; claims: number; explainer: boolean; demoted?: boolean }
   | { kind: 'archive' }
   | { kind: 'failed'; error: string };
 
@@ -34,7 +34,10 @@ export function processedMessage(s: SourceInfo, o: ProcessOutcome): string {
   const label = sourceLabel(s);
   if (o.kind === 'archive') return `🗂️ 보관만 함: ${label}\n노트로 만들 만한 내용이 아니라고 분류해 원문만 남겼습니다`;
   if (o.kind === 'failed') return `❌ 노트 작성 실패: ${label}\n${clip(o.error, 200)}\n→ 원문은 저장돼 있습니다. 웹 UI /ops에서 확인하거나 retry로 다시 시도할 수 있습니다`;
-  const parts = o.claims ? [`원자 노트 ${o.claims}개`] : ['출처 노트만(핵심 주장으로 뽑을 내용 없음)'];
+  // light는 원래 원자 노트를 만들지 않는다. "뽑을 내용 없음"은 deep에서 근거 있는 주장이 하나도 안 나와 내려간 경우뿐이다
+  const parts = o.claims
+    ? [`원자 노트 ${o.claims}개`]
+    : [o.demoted ? '출처 노트만(근거 있는 핵심 주장을 뽑지 못해 가볍게로 내림)' : '출처 노트(가볍게 분류: 원자 노트 없이 요약만)'];
   if (o.explainer) parts.push('해설 노트 1개');
   return `📝 노트 작성 완료: ${label}\n${parts.join(' · ')}`;
 }

@@ -26,7 +26,15 @@ test('capturedMessage says the original is saved and notes come next, without in
 test('processedMessage reports notes, source-only, archive and failure', () => {
   const s = { title: 'Post by @alphatrends on X', platform: 'x', author: '@alphatrends' };
   assert.equal(processedMessage(s, { kind: 'notes', claims: 1, explainer: true }), '📝 노트 작성 완료: @alphatrends의 X 게시물\n원자 노트 1개 · 해설 노트 1개');
-  assert.equal(processedMessage(s, { kind: 'notes', claims: 0, explainer: false }), '📝 노트 작성 완료: @alphatrends의 X 게시물\n출처 노트만(핵심 주장으로 뽑을 내용 없음)');
+  assert.equal(
+    processedMessage(s, { kind: 'notes', claims: 0, explainer: true }),
+    '📝 노트 작성 완료: @alphatrends의 X 게시물\n출처 노트(가볍게 분류: 원자 노트 없이 요약만) · 해설 노트 1개',
+    'light items never get claims, so it must not say there was nothing worth extracting',
+  );
+  assert.equal(
+    processedMessage(s, { kind: 'notes', claims: 0, explainer: false, demoted: true }),
+    '📝 노트 작성 완료: @alphatrends의 X 게시물\n출처 노트만(근거 있는 핵심 주장을 뽑지 못해 가볍게로 내림)',
+  );
   assert.match(processedMessage(s, { kind: 'archive' }), /^🗂️ 보관만 함: @alphatrends의 X 게시물/);
   const f = processedMessage(s, { kind: 'failed', error: 'verify 실패(되돌림): x' });
   assert.match(f, /^❌ 노트 작성 실패: @alphatrends의 X 게시물\nverify 실패/);

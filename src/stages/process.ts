@@ -515,7 +515,8 @@ export async function runProcess() {
       const raw = rawText(item);
       const r = await distill({ ...raw.data, memo: item.memo }, raw.body, deep);
       // 깊게 등급이라도 근거 있는 주장이 없으면 출처 노트만 남긴다(가볍게로 내림)
-      if (deep && !r.value.claims.length) {
+      const demoted = deep && !r.value.claims.length;
+      if (demoted) {
         item.tier = 'light';
         log(`reduce ${item.id}: 뽑을 주장 없음 → light (${r.value.no_claims_reason || '이유 없음'})`);
       }
@@ -537,7 +538,7 @@ export async function runProcess() {
       Q.save(item);
       done++;
       log(`reduce ${item.id} → ${r.value.claims.length}개 노트 (${r.provider})${explained ? ` · 해설 노트 (${explained.provider})` : ''}`);
-      await notify(processedMessage(sourceOf(item, raw.data), { kind: 'notes', claims: r.value.claims.length, explainer: !!explained }));
+      await notify(processedMessage(sourceOf(item, raw.data), { kind: 'notes', claims: r.value.claims.length, explainer: !!explained, demoted }));
     } catch (e: any) {
       if (e instanceof LimitError) {
         Object.assign(item, { status: 'waiting', waiting_stage: item.status === 'waiting' ? item.waiting_stage : item.status, error: e.message });
