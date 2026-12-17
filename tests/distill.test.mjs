@@ -150,7 +150,16 @@ test('distilling writes a note with context, verified evidence, limits and a que
   const id = enqueue(RAW + pad(1200));
   prompts.length = 0;
   replies = [reduced([claim(), claim({ title: '원문에 없는 구절만 가진 주장은 노트가 되지 않는다', quotes: [{ text: '이 문장은 원문 어디에도 없다' }] })])];
-  assert.equal(await runProcess(), 1);
+  // 텔레그램이 꺼져 있으면 알림은 '[알림]' 로그로 남는다
+  const logged = [];
+  const orig = console.error;
+  console.error = (...a) => { logged.push(a.join(' ')); };
+  try {
+    assert.equal(await runProcess(), 1);
+  } finally {
+    console.error = orig;
+  }
+  assert.ok(logged.some((l) => /\[알림\] 📝 노트 작성 완료: .+ \| 원자 노트 1개/.test(l)), `reduce sends a completion notice: ${logged.join(' / ')}`);
   assert.equal(prompts.length, 1);
   assert.match(prompts[0], /최대 2개/, 'the cap is told to the model');
 

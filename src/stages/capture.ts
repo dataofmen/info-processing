@@ -3,6 +3,7 @@ import path from 'node:path';
 import { kpath } from '../config.ts';
 import * as Q from '../queue.ts';
 import { notify } from '../notify.ts';
+import { capturedMessage } from '../notify-text.ts';
 import { gitCommit, log, stringifyDoc, writeFile, now } from '../util.ts';
 import { config } from '../config.ts';
 import { LoginRequired, closeBrowser, download, render } from '../capture/browser.ts';
@@ -88,8 +89,7 @@ export async function captureOne(item: Q.Item): Promise<boolean> {
     gitCommit(config.knowledgeDir, `capture: ${item.id} ${x.title.slice(0, 60)}`);
     Object.assign(item, { status: 'captured', raw: rel, title: x.title, error: undefined });
     Q.save(item);
-    const warn = quality === 'partial' ? '\n⚠️ 본문이 짧습니다(부분 저장). 필요하면 Web Clipper 파일로 다시 보내 주세요.' : '';
-    await notify(`저장됨: ${x.title.slice(0, 80)}\n${item.platform} · 이미지 ${images.length} · ${x.extractor}${warn}`);
+    await notify(capturedMessage({ title: x.title, platform: item.platform, author: x.author, images: images.length, partial: quality === 'partial' }));
     return true;
   } catch (e: any) {
     if (e instanceof LoginRequired) {
