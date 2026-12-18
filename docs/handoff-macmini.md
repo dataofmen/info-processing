@@ -9,11 +9,11 @@
 
 | | 맥미니 | 개발용 노트북 |
 |---|---|---|
-| 역할 | **운영, 24시간**. 수집·증류·reflect, 웹 UI·MCP 제공(MCP는 Funnel로 Grok에 공개) | 개발. 코드 수정·테스트·푸시, MCP로 지식 검색 |
+| 역할 | **운영, 24시간**. 수집·증류·reflect, 웹 UI·MCP 제공(모두 tailnet 전용, Funnel 끔) | 개발. 코드 수정·테스트·푸시, MCP로 지식 검색 |
 | launchd 서비스 | `./scripts/setup.sh`로 등록 | **등록하지 않는다** (`setup.sh`를 실행하지 않는다) |
 | `.env`의 `PIPELINE_ROLE` | `production` | 비움 (`serve`·`setup.sh`·`deploy.sh`가 거부, PLAN D21) |
 | knowledge 저장소 쓰기 | 유일한 쓰기 주체 (PLAN D3) | 쓰지 않는다 |
-| 알림·공개 MCP | `NTFY_TOPIC`·`NTFY_TOKEN`, Tailscale Funnel(:8443), Grok 커넥터 | ntfy 비움(로그로만), Funnel 켜지 않음 |
+| 알림·MCP | `TELEGRAM_BOT_TOKEN`·`TELEGRAM_CHAT_ID`, `tailscale serve`(tailnet 전용), 뮤즈 봇(MCP), Funnel 끔 | 텔레그램 비움(로그로만), Funnel 켜지 않음 |
 | 데이터 | 기본 `data/` | 시험용 경로(`STATE_DIR`, `KNOWLEDGE_DIR` 등) |
 
 코드 흐름: 수정 → `npm test` → PR → 병합 → GitHub Actions 통과 → 맥미니에서 `./scripts/deploy.sh`(아래 3-3).
@@ -54,12 +54,17 @@
 - `doctor`: 문제 0건
 
 ### 3-2. 사람이 할 일
-- [ ] **Grok 지식 봇**: 회사 도구(Slack·Linear·캘린더) 없이 **이 파이프라인 MCP 커넥터 하나만** 붙인 전용 봇(프로젝트)을 만든다. 하는 일은 URL·메모 수집, 지식 검색, 대화 지식 후보 검토. 후보 승인은 웹 UI `/ops/candidates`에서 사람만 한다(MCP 승인 도구는 D22로 없앴다). 등록 방법은 README "Grok 연결"(Grok의 "MCP 서버 추가" 화면에 헤더 칸이 있다: 키 `Authorization`, 값 `Bearer <토큰>`)
+- [ ] **뮤즈 봇(tailnet MCP) 전환 (D28)**:
+  - 맥미니에서 기존 공개 Funnel 끄기: `tailscale funnel --https=8443 off` → `tailscale funnel status`로 공개 0건 확인
+  - 맥미니에서 MCP를 tailnet 전용으로 열기: `tailscale serve --bg --https=9446 4322`
+  - 맥미니 `.env`의 `MCP_PUBLIC_URL`을 `https://<맥미니>.<tailnet>.ts.net:9446/mcp`로 바꾸고 서비스 재시작 후 `npm run cli -- doctor` 확인
+  - tailnet 안의 뮤즈 봇에 위 MCP 주소와 `Authorization: Bearer <MCP_TOKEN>` 헤더를 등록하고 `status`·`capture_url` 동작 확인(후보 승인은 웹 UI `/ops/candidates`에서 사람만, MCP 승인 도구는 없음)
+  - 기존 Grok 커스텀 커넥터 제거
 - [ ] **Claude Code 로그인**: 맥미니에서 `claude` 실행 → `/login`. 끝나면 `.env`의 `LLM_REFLECT_ORDER`를 `claude`로 되돌려도 된다
 - [ ] (선택) agy 설치·로그인. 없으면 분류는 Ollama, 증류는 codex가 맡는다
 - [ ] (선택) Imgur: README "Imgur 연결"
 - [ ] **에포트 연결(D27)**: 맥미니 `.env`에 `VAULT_DIR=data/vault`(예)와 `VAULT_REMOTE=<vault git 주소>`를 넣고 재시작. `serve`가 받아 오고 30분마다 pull한다. vault 사본은 그 자체로 git 저장소라 `backup`에 들어가지 않는다. 확인은 `doctor`의 "에포트 연결" 줄과 웹 UI `/efforts`. `OLLAMA_URL`이 127.0.0.1이어야 켜진다
-- [ ] 노트북 Claude Code의 MCP 주소를 Funnel 주소(:8443)로 등록. 노트북 `.env`는 시험용 경로, ntfy 비움, `GIT_PUSH=0`
+- [ ] 노트북 Claude Code의 MCP 주소를 tailnet `tailscale serve` 주소(:9446)로 등록. 노트북 `.env`는 시험용 경로, 텔레그램 비움, `GIT_PUSH=0`
 
 ### 3-3. 코드 반영 (이후)
 ```bash

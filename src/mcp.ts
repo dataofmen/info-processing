@@ -153,7 +153,6 @@ export async function describeRpc(req: Request): Promise<string> {
 
 const clean = (v: unknown) => String(v ?? '-').replace(/[^\w/.:() -]/g, '?').slice(0, 40);
 
-// 토큰 없는 요청은 공개 인터넷의 스캐너일 수 있어 1분에 한 줄로 모아 남긴다
 let rejected = 0;
 let rejectTimer: NodeJS.Timeout | null = null;
 function noteRejected() {
@@ -166,9 +165,9 @@ function noteRejected() {
 }
 
 /**
- * MCP over HTTP. 공개 인터넷(Tailscale Funnel → Grok 커넥터)에 열리므로 토큰이 반드시 있어야 한다.
- *  - Authorization: Bearer <MCP_TOKEN>  (Grok·Claude Code 등)
- *  - /mcp/<MCP_TOKEN>                   (고정 헤더를 보내지 못하는 커넥터용. MCP_PATH_TOKEN=1일 때만, 기본은 꺼서 404)
+ * MCP over HTTP. tailnet 전용(tailscale serve → 뮤즈 봇·Claude Code)이지만 토큰이 반드시 있어야 한다.
+ *  - Authorization: Bearer <MCP_TOKEN>  (뮤즈 봇·Claude Code 등)
+ *  - /mcp/<MCP_TOKEN>                   (고정 헤더를 보내지 못하는 클라이언트용. MCP_PATH_TOKEN=1일 때만, 기본은 꺼서 404)
  * 토큰은 웹 UI에서 바뀔 수 있으므로 요청마다 config에서 읽는다.
  */
 export function mcpHttp() {

@@ -1,10 +1,10 @@
 # Info Processing
 
-Grok에게 URL을 주며 저장해 달라고 하면(MCP 커넥터) 맥미니가 원문을 그대로 저장하고(Defuddle = Obsidian Web Clipper 엔진), AI가 원자 노트와 주제 지도로 증류한다. 사람은 웹 UI로, AI는 MCP로 꺼내 쓴다. 설계와 결정 기록은 [PLAN.md](PLAN.md)에 있다.
+뮤즈 봇에게 URL을 주며 저장해 달라고 하면(tailnet MCP) 맥미니가 원문을 그대로 저장하고(Defuddle = Obsidian Web Clipper 엔진), AI가 원자 노트와 주제 지도로 증류한다. 사람은 웹 UI로, AI는 MCP로 꺼내 쓴다. 설계와 결정 기록은 [PLAN.md](PLAN.md)에 있다.
 
 ## 요구 사항
 - macOS 상시 실행 기기(맥미니 권장), Node.js 22.18 이상
-- Tailscale(원격 접근·Grok 연결용 Funnel), 유료 Grok 플랜(커스텀 커넥터), 알림을 받을 텔레그램 봇(선택)
+- Tailscale(tailnet 전용 원격 접근·뮤즈 봇 MCP 연결), 알림을 받을 텔레그램 봇(선택)
 - LLM CLI 중 하나 이상: Antigravity(agy), Codex, Claude Code, Ollama
 - 공개 웹 글·PDF 전용. 사내·비공개 정보는 넣지 않는다
 
@@ -22,7 +22,7 @@ pipeline (이 저장소, 코드)          data/ (맥미니 로컬, git 제외)
 ## 명령
 | 명령 | 하는 일 |
 |---|---|
-| `npm run serve` | 상주 실행: 웹 UI(:4321) + MCP HTTP(:4322, Grok 진입점) + 일정 |
+| `npm run serve` | 상주 실행: 웹 UI(:4321) + MCP HTTP(:4322, 뮤즈 봇·Claude Code 진입점) + 일정 |
 | `npm run cli -- add <url> [--deep] [--memo 메모]` | 대기열에 추가 |
 | `npm run cli -- capture` / `process` / `reflect` / `run` | 단계별 또는 전 단계 즉시 실행 |
 | `npm run cli -- redistill [--limit 10] [--status] [<출처 id>...]` | 옛 형식 원자 노트를 원문에서 다시 증류(D24). `--status`는 남은 출처만 보여 준다 |
@@ -49,12 +49,12 @@ pipeline (이 저장소, 코드)          data/ (맥미니 로컬, git 제외)
 | 09:00 | 기존 출처에 해설 노트 채우기(`EXPLAIN_PER_RUN`을 정한 동안, 해설 없는 출처가 있을 때만) | agy → Codex → Claude, 검수는 Claude → Codex |
 
 ## 수집 방법
-- **Grok**(주 진입점): 커넥터를 켠 대화에서 "이거 저장해 줘 <URL>"처럼 말한다. Grok이 `capture_url`을 부른다. "깊게"·"자세히"라고 하면 깊게 증류, URL 외에 덧붙인 말은 메모가 된다. 연결 방법은 아래 [Grok 연결](#grok-연결-tailscale-funnel).
+- **뮤즈 봇**(주 진입점): tailnet 안의 뮤즈 봇 대화에서 "이거 저장해 줘 <URL>"처럼 말한다. 뮤즈 봇이 `capture_url`을 부른다. "깊게"·"자세히"라고 하면 깊게 증류, URL 외에 덧붙인 말은 메모가 된다. 연결 방법은 아래 [뮤즈 봇 연결](#뮤즈-봇-연결-tailnet-전용-mcp).
 - **파일**: PDF, Web Clipper로 "파일로 저장"한 `.md`, `.html`은 웹 UI 홈의 **파일 수집**으로 올린다(50MB 이하). 같은 내용의 파일은 이름이 달라도 한 번만 받는다.
 - **웹 UI**: 홈 상단 URL 입력칸.
 - **MCP**(Claude Code·ChatGPT 등): `capture_url` 도구.
 
-수집 URL은 공개 웹(`http`·`https`)만 받는다. `file://`, `localhost`, 사설·Tailscale IP, `*.ts.net`·`*.local` 같은 내부 주소는 대기열에 넣지 않고, 리다이렉트로 내부 주소에 닿아도 버린다(MCP가 공개 인터넷에 열려 있어 프롬프트 인젝션으로 로컬 파일이나 내부 서비스를 수집시키는 것을 막는다).
+수집 URL은 공개 웹(`http`·`https`)만 받는다. `file://`, `localhost`, 사설·Tailscale IP, `*.ts.net`·`*.local` 같은 내부 주소는 대기열에 넣지 않고, 리다이렉트로 내부 주소에 닿아도 버린다(tailnet 전용 MCP라도 뮤즈 봇 등 AI 호출자가 웹 내용으로 프롬프트 인젝션당해 로컬 파일이나 내부 서비스를 수집시키는 것을 막는다).
 
 ## MCP 연결 (Tailscale 안에서)
 서버는 `HOST=127.0.0.1`로 맥미니 안에서만 열고, 다른 기기 접근은 `tailscale serve`가 tailnet 전용 HTTPS로 중계한다.
@@ -71,24 +71,25 @@ claude mcp add knowledge -- node /path/to/info-processing/src/cli.ts mcp
 ```
 도구: `search`, `get_note`, `get_source`, `list_topics`, `get_backlinks`, `list_recent`, `capture_url`, `promote`, `status`, `propose_conversation_knowledge`, `list_knowledge_candidates`, `get_knowledge_candidate`. 대화 지식 **승인 도구는 없다**(승인은 웹 UI에서 사람만, 아래 "대화 지식")
 
-## Grok 연결 (Tailscale Funnel)
-Grok 커넥터는 xAI 서버가 MCP에 직접 접속하므로 **공개 인터넷 주소**가 필요하다(사설 주소는 거부). Tailscale Funnel로 MCP 포트만 공개하고, 웹 UI는 계속 tailnet 전용으로 둔다.
+## 뮤즈 봇 연결 (Tailnet 전용 MCP)
+뮤즈 봇은 같은 tailnet 안에서 동작하므로 MCP를 공개 인터넷에 열지 않는다. `tailscale serve`로 MCP와 웹 UI 모두 tailnet 전용으로 두고, Tailscale Funnel은 끈다.
 ```bash
-# 맥미니: MCP(4322)만 공개. Funnel이 쓸 수 있는 포트는 443·8443·10000뿐이라 8443을 쓴다(443은 tailnet 전용 웹 UI)
-tailscale funnel --bg --https=8443 4322      # → https://<맥미니>.<tailnet>.ts.net:8443/mcp (tailnet 안에서도 같은 주소)
-tailscale serve --https=9446 off             # 예전 tailnet 전용 MCP 주소를 쓰고 있었다면 정리
-tailscale funnel status                      # 4322만 공개됐는지 확인
-# .env: MCP_PUBLIC_URL=https://<맥미니>.<tailnet>.ts.net:8443/mcp
+# 맥미니: MCP(4322)를 tailnet 전용 HTTPS로 연다
+tailscale serve --bg --https=9446 4322       # → https://<맥미니>.<tailnet>.ts.net:9446/mcp
+tailscale funnel --https=8443 off            # 예전에 켜 둔 공개 Funnel이 있다면 끈다
+tailscale funnel status                      # 공개된 서비스가 없는지 확인
+# .env: MCP_PUBLIC_URL=https://<맥미니>.<tailnet>.ts.net:9446/mcp
 ```
 1. 웹 UI 운영 화면(`/ops`)에서 **새 토큰 생성·복사**. **MCP_TOKEN이 없으면 MCP(HTTP)는 모든 요청을 거부한다.**
-2. grok.com/connectors → New Connector → Custom → 서버 주소 입력.
-   - `https://<맥미니>.<tailnet>.ts.net:8443/mcp` + 헤더 `Authorization: Bearer <MCP_TOKEN>` (Grok "MCP 서버 추가" 화면에 헤더 칸이 있다)
-   - 주소 끝에 토큰을 붙이는 방식(`/mcp/<MCP_TOKEN>`)은 **기본으로 꺼져 있다**(404). 주소에 든 토큰은 기록·화면에 남기 쉬워서다. 헤더를 보낼 수 없는 커넥터에만 `.env`에 `MCP_PATH_TOKEN=1`
-3. Grok 대화에서 커넥터를 켜고 `status` 도구로 연결을 확인한 뒤 URL을 하나 저장해 본다.
+2. 뮤즈 봇의 MCP HTTP 클라이언트 설정에 아래 값을 넣는다.
+   - 서버 URL: `https://<맥미니>.<tailnet>.ts.net:9446/mcp`
+   - 헤더: `Authorization: Bearer <MCP_TOKEN>`
+   - 주소 끝에 토큰을 붙이는 방식(`/mcp/<MCP_TOKEN>`)은 **기본으로 꺼져 있다**(404). 주소에 든 토큰은 기록·화면에 남기 쉬워서다. 헤더를 보낼 수 없는 클라이언트에만 `.env`에 `MCP_PATH_TOKEN=1`
+3. 뮤즈 봇 대화에서 `status` 도구로 연결을 확인한 뒤 URL을 하나 저장해 본다.
 
-토큰을 바꾸면(`/ops`) 기존 커넥터는 바로 끊기므로 Grok에서 주소나 키를 다시 넣는다. 토큰은 3~6개월마다, 또는 유출이 의심되면 바로 바꾼다(`/ops`에서 만든 시각이 `.env`의 `MCP_TOKEN_SET_AT`에 남고, 180일이 지나면 `doctor`가 알린다).
+토큰을 바꾸면(`/ops`) 기존 연결은 바로 끊기므로 뮤즈 봇과 Claude Code에 새 값을 넣는다. 토큰은 3~6개월마다, 또는 유출이 의심되면 바로 바꾼다(`/ops`에서 만든 시각이 `.env`의 `MCP_TOKEN_SET_AT`에 남고, 180일이 지나면 `doctor`가 알린다).
 
-**공개 상태 감시.** `serve`는 30분마다 `tailscale funnel status`를 읽어 MCP가 공개돼 있는지, 웹 UI나 다른 서비스가 공개되지 않았는지 보고 상태가 바뀔 때 텔레그램으로 알린다(08:00 일일 알림과 `doctor`, `/ops`에도 나온다). 고치지는 않는다. 같은 기기에서 다른 작업이 `tailscale serve`를 바꾸다 MCP의 Funnel이 꺼진 적이 있다(2026-11-29). 노트북 등 tailnet 안의 기기에서 보내는 요청은 Funnel을 거치지 않으므로, 그쪽에서 응답이 와도 공개 경로가 살아 있다는 뜻은 아니다. xAI 문서는 ngrok·Cloudflare 터널만 예로 들고, Funnel의 8443 포트와 주소 끝 토큰 방식은 문서에 없다. 처음 등록할 때 실제로 되는지 확인한다.
+**공개 상태 감시.** `serve`는 30분마다 `tailscale funnel status`를 읽어 인터넷에 공개된 서비스가 없는지 확인하고 상태가 바뀔 때 텔레그램으로 알린다(08:00 일일 알림과 `doctor`, `/ops`에도 나온다). 고치지는 않는다. 웹 UI나 MCP가 Funnel로 공개되면 문제(`fail`), 그 밖의 서비스가 공개되면 주의(`warn`), 공개된 서비스가 하나도 없으면 정상(tailnet 전용)이다.
 
 ## ChatGPT 연결 (OpenAI Secure MCP Tunnel)
 ChatGPT 서버는 tailnet 주소에 접근할 수 없고, 고정 토큰(Bearer) 인증도 보내지 못한다(OAuth 또는 인증 없음만 지원). 그래서 OpenAI의 `tunnel-client`가 맥미니에서 MCP를 **로컬 연결(stdio)**로 직접 띄우고, OpenAI 쪽으로 나가는 연결로만 중계한다. 인터넷에 포트를 열지 않는다.
@@ -173,7 +174,7 @@ npm run login
 ```
 - 백업 파일에는 메모와 대화 후보가 들어 있어 권한 600으로 만든다. 옮긴 뒤 지운다.
 - 이미 상태가 있는 기기에는 복원하지 않는다. 덮어쓰려면 `restore <파일> --force`(knowledge·assets 저장소는 이미 있으면 그대로 둔다).
-- 두 기기가 동시에 돌면 둘 다 같은 원격 저장소에 커밋한다. 옛 기기의 서비스를 꼭 멈추고, Funnel·Grok 커넥터 주소도 새 기기로 바꾼다.
+- 두 기기가 동시에 돌면 둘 다 같은 원격 저장소에 커밋한다. 옛 기기의 서비스를 꼭 멈추고, `tailscale serve`·뮤즈 봇 MCP 주소도 새 기기로 바꾼다.
 
 ## Imgur 연결 (선택)
 이미지를 문서 안에서 Imgur URL로 보여 주려면 계정 연결 토큰이 필요하다. 없으면 이미지는 맥미니에 저장되고 웹 UI에서만 보인다.
@@ -196,7 +197,7 @@ npm run login
 
 `/ops`에서 최근 3일 수집 성공률, 부분 저장률, 플랫폼별 실패·보류, 생성 원자 노트 수, 증류 provider, 검증 문제와 자동 개선 제안을 확인합니다. 08:00 일일 상태 알림에도 핵심 품질 지표와 우선 진단 1건이 포함됩니다.
 
-운영 화면 `/ops`에서 MCP 상태와 연결 방법, 외부/로컬 주소, 인터넷 공개 상태, Claude Code·Grok 등록 방법을 확인할 수 있습니다. 토큰 값은 화면에 노출하지 않습니다. 대화 지식 후보 승인은 `/ops/candidates`, 관계 후보 승인은 `/ops/relations`에서 합니다.
+운영 화면 `/ops`에서 MCP 상태와 연결 방법, Tailnet/로컬 주소, 인터넷 공개 상태, Claude Code·뮤즈 봇 등록 방법을 확인할 수 있습니다. 토큰 값은 화면에 노출하지 않습니다. 대화 지식 후보 승인은 `/ops/candidates`, 관계 후보 승인은 `/ops/relations`에서 합니다.
 
 ## 라이선스
 MIT. [LICENSE](LICENSE) 참고.
@@ -352,4 +353,4 @@ contradicts:     # 이 주장이 반박하는 주장
 - 에포트 글은 `## 왜 중요한가`·`## 텐션`·`## 열린 질문`·`## 프로브`만 쓴다. 넷을 합쳐 20자가 안 되면 "내용 부족"으로 표시하고 잇지 않는다.
 - 잇는 기준: 에포트마다 모든 원자 노트와의 유사도를 그 에포트 자신의 분포로 표준화해 z ≥ 3(`EFFORT_LINK_Z`)인 노트만, 가까운 순으로 7개까지. 에포트 글 길이에 따라 유사도 수준이 달라서 절대값 하나로 자르지 않는다.
 - 고리 지표: "최근 7일 원자 노트 중 활성 에포트와 이어진 비율"(전체 비율과 함께). `/efforts`와 `/ops`에 나오고, `doctor`는 활성 에포트 수·내용 부족 수·마지막 동기화만 보인다.
-- **vault 글은 이 기기를 떠나지 않는다.** 임베딩은 이 기기의 Ollama(`OLLAMA_URL`이 127.0.0.1·localhost·::1)에만 보내고, 아니면 기능이 꺼진다("로컬 임베딩 아님"). LLM에 넣지 않고, MCP에도 내놓지 않는다(MCP를 부르는 Grok은 외부 서비스다).
+- **vault 글은 이 기기를 떠나지 않는다.** 임베딩은 이 기기의 Ollama(`OLLAMA_URL`이 127.0.0.1·localhost·::1)에만 보내고, 아니면 기능이 꺼진다("로컬 임베딩 아님"). LLM에 넣지 않고, MCP에도 내놓지 않는다(MCP를 부르는 AI 클라이언트에 비공개 vault 글이 나가지 않게 한다).

@@ -44,6 +44,7 @@ const { config } = await import('../src/config.ts');
 const { mcpHttp, describeRpc, TOOL_NAMES } = await import('../src/mcp.ts');
 const C = await import('../src/conversation-knowledge.ts');
 const { toHtml, safeHref, app } = await import('../src/web/server.ts');
+const { buildIndex } = await import('../src/indexer.ts');
 const { notify } = await import('../src/notify.ts');
 const mcp = mcpHttp();
 test.after(() => {
@@ -180,7 +181,7 @@ test('MCP requests are logged by method and tool name only, never args or token'
   try {
     const r = await fetch(`http://127.0.0.1:${config.mcpPort}/mcp`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'user-agent': 'GrokTest/1.0', authorization: `Bearer ${token}` },
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'user-agent': 'MuseBot/1.0', authorization: `Bearer ${token}` },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search', arguments: { query: '아무도 몰라야 할 검색어' } } }),
     });
     await r.text();
@@ -189,7 +190,7 @@ test('MCP requests are logged by method and tool name only, never args or token'
     config.mcpToken = '';
   }
   const out = lines.join('\n');
-  assert.match(out, /MCP tools\/call search \(헤더, GrokTest\/1\.0\)/);
+  assert.match(out, /MCP tools\/call search \(헤더, MuseBot\/1\.0\)/);
   assert.ok(!out.includes(token), 'token must not be logged');
   assert.ok(!out.includes('아무도 몰라야 할 검색어'), 'arguments must not be logged');
 });
@@ -330,4 +331,14 @@ test('notify posts to Telegram sendMessage with chat_id, clipped text, and no li
   assert.equal(tgHits.length, 1);
   assert.equal(tgHits[0].body.text.length, 4000);
   assert.ok(tgHits[0].body.text.endsWith('...'));
+});
+
+test('/ops renders Muse Bot tailnet MCP panel without Grok registration instructions', async () => {
+  await buildIndex({ embeddings: false });
+  const res = await app.request('/ops');
+  assert.equal(res.status, 200);
+  const page = await res.text();
+  assert.match(page, /<h3>뮤즈 봇 등록<\/h3>/);
+  assert.match(page, /<b>Tailnet 주소<\/b>/);
+  assert.ok(!page.includes('Grok 등록'));
 });
