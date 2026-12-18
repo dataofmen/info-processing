@@ -34,13 +34,13 @@ function secrets(): Check[] {
   const item = (name: string, set: boolean, level: Level, fix: string): Check => ({ level: set ? 'ok' : level, name, detail: set ? '설정됨' : '비어 있음', fix: set ? undefined : fix });
   out.push(item('TELEGRAM_BOT_TOKEN', !!config.telegram.botToken, 'warn', '.env에 텔레그램 봇 토큰. 없으면 알림이 로그에만 남음'));
   if (config.telegram.botToken || config.telegram.chatId) out.push(item('TELEGRAM_CHAT_ID', !!config.telegram.chatId, 'warn', '.env에 텔레그램 채팅 ID. 비어 있으면 알림이 로그에만 남음'));
-  out.push(item('MCP_TOKEN', !!config.mcpToken, 'warn', '웹 UI 운영 화면에서 새 토큰 생성. 없으면 MCP HTTP가 모든 요청을 거부(Grok 커넥터·원격 Claude Code 불가, stdio는 가능)'));
+  out.push(item('MCP_TOKEN', !!config.mcpToken, 'warn', '웹 UI 운영 화면에서 새 토큰 생성. 없으면 MCP HTTP가 모든 요청을 거부(뮤즈 봇·원격 Claude Code 불가, stdio는 가능)'));
   if (config.mcpToken) {
     const days = config.mcpTokenSetAt ? (Date.now() - Date.parse(config.mcpTokenSetAt)) / 86400000 : NaN;
     // 기록이 없는 기존 토큰은 경고하지 않는다(알림 때문에 급히 바꾸다 커넥터를 끊지 않게). 다음 교체부터 기록된다
     out.push(
       days > 180
-        ? { level: 'warn', name: 'MCP_TOKEN 교체', detail: `${Math.floor(days)}일 전 생성`, fix: '웹 UI 운영 화면에서 새 토큰 생성 → Grok·Claude Code 커넥터에 새 값 입력' }
+        ? { level: 'warn', name: 'MCP_TOKEN 교체', detail: `${Math.floor(days)}일 전 생성`, fix: '웹 UI 운영 화면에서 새 토큰 생성 → 뮤즈 봇·Claude Code에 새 값 입력' }
         : { level: 'ok', name: 'MCP_TOKEN 교체', detail: Number.isNaN(days) ? '생성일 기록 없음(다음 교체부터 기록)' : `${Math.floor(days)}일 전 생성` },
     );
   }

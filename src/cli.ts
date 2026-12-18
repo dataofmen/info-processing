@@ -147,7 +147,6 @@ async function health() {
   );
 }
 
-/** 상주 프로세스: 웹 + MCP(HTTP, Grok 커넥터 진입점) + 일정 */
 async function serve() {
   initKnowledge();
   await buildIndex().catch((e) => log('초기 색인 실패', e.message));
@@ -155,7 +154,6 @@ async function serve() {
   const { mcpHttp } = await import('./mcp.ts');
   startWeb();
   mcpHttp();
-  // Funnel이 꺼지면(다른 작업이 tailscale serve를 바꾸는 등) 서버는 멀쩡해도 Grok이 끊긴다. 30분마다 보고 바뀌면 알린다
   const { watchExposure } = await import('./exposure.ts');
   watchExposure(notify, log);
   // vault 다리(D27): 활성 에포트를 읽으려고 vault 사본을 시작할 때와 30분마다 받아 온다(vault에 쓰지는 않는다)

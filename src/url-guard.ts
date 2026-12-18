@@ -4,8 +4,8 @@ import https from 'node:https';
 import net from 'node:net';
 
 /**
- * 수집 URL은 공개 웹만 받는다(D1). MCP가 공개 인터넷(Grok 커넥터)에서 불리므로,
- * 프롬프트 인젝션으로 로컬 파일(file://)·맥미니 내부 서비스·사설망·tailnet 주소를 수집시키지 못하게 막는다.
+ * 수집 URL은 공개 웹만 받는다(D1). MCP가 tailnet 전용이라도 호출하는 쪽(뮤즈 봇 등 AI)이 웹 내용으로
+ * 프롬프트 인젝션당해 로컬 파일(file://)·맥미니 내부 서비스·사설망·tailnet 주소를 수집시킬 수 있어 막는다.
  *
  * 검사는 실제 연결에 묶는다. 이름 확인과 연결을 따로 하면 그 사이에 DNS 응답이 바뀔 수 있다(DNS rebinding).
  *  - Node 요청: guardedFetch가 http(s).request의 lookup을 safeLookup으로 바꾸고, 리다이렉트는 한 번씩 검사한 뒤 따라간다.

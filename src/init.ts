@@ -33,7 +33,7 @@ const AGENTS = `# knowledge — 에이전트 입구
 
 const METHOD = `# 방법론 (arscontexta 6R 기반)
 
-1. Record — Grok(MCP)/웹으로 URL을 받아 원문을 raw/에 그대로 저장
+1. Record — 뮤즈 봇(MCP)/웹으로 URL을 받아 원문을 raw/에 그대로 저장
 2. Reduce — 글 하나에서 원자 노트(한 파일 한 생각)와 출처 노트를 뽑고, 글 전체를 풀어 쓴 해설 노트를 함께 쓴다(검증을 통과한 해설만 남는다). 노트는 맥락·원문 근거·한계를 스스로 갖는다(근거 구절은 코드가 원문과 대조)
 3. Reflect — 새 노트를 주제 지도(MOC)에 엮는다
 4. Reweave — 새 노트와 기존 노트 사이에 관련 링크를 양방향으로 건다
