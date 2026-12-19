@@ -1,0 +1,16 @@
+{
+  "source": "t3-inline",
+  "doc": "docs/reviews/2026-12-03-sample-review.md",
+  "comments": [
+    {
+      "target": { "startLine": 21, "endLine": 22, "quote": "긴 산출물을 채팅에 붙이면 어느 문장에 대한 의견인지 흐려진다." },
+      "text": "이 단락을 더 구체적으로",
+      "reviewer": "hyuck"
+    },
+    {
+      "target": { "startLine": 36, "endLine": 36, "quote": "코멘트의 원문, 대상, 결정, 결과가 한 항목으로 남는다." },
+      "text": "누가 언제 결정했는지도 남는다고 적어 주세요.\n\n예: reviewer, at",
+      "reviewer": "hyuck"
+    }
+  ]
+}

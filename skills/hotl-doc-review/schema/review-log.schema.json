@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hotl-review-log/1",
+  "title": "HOTL Review Log",
+  "description": "bin/hotl-review.mjs 가 실행 때 읽어 쓰는 규칙입니다. 값 목록과 패턴을 여기서 바꾸면 검증기 동작이 바뀝니다. 스크립트 내장 검증기가 지원하는 키워드만 쓸 수 있습니다(그 밖의 키워드는 실행 오류).",
+  "$defs": {
+    "entry": {
+      "description": "Review Log 한 항목. 필드 순서는 스크립트의 FIELDS 와 같아야 합니다(테스트가 확인).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "at", "source", "target", "quote", "comment", "decision", "result", "status", "reviewer", "thread", "comment_key", "prev", "supersedes", "entry_hash"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^RL-[0-9a-f]{12}$" },
+        "at": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} KST$" },
+        "source": { "type": "string", "enum": ["t3-inline", "in-doc", "chat", "fanout"] },
+        "target": { "type": "string", "pattern": "^(L[1-9][0-9]{0,8}-L[1-9][0-9]{0,8}|quote:[0-9a-f]{12}|#[A-Za-z0-9][A-Za-z0-9_-]*|doc)$" },
+        "quote": { "type": "string", "minLength": 1 },
+        "comment": { "type": "string", "minLength": 1 },
+        "decision": { "type": "string", "enum": ["applied", "deferred", "rejected", "noted", "fanout"] },
+        "result": { "type": "string", "minLength": 1 },
+        "status": { "type": "string", "enum": ["open", "applied", "deferred", "rejected", "fanout-pending", "fanout-merged"] },
+        "reviewer": { "type": "string", "minLength": 1 },
+        "thread": { "type": "string", "minLength": 1 },
+        "comment_key": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "prev": { "type": "string", "pattern": "^sha256:(genesis|[0-9a-f]{64})$" },
+        "supersedes": { "type": "string", "pattern": "^(none|RL-[0-9a-f]{12})$" },
+        "entry_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+      }
+    },
+    "ingestInput": {
+      "description": "append / ingest --from-json 입력. in-doc 은 문서 안 callout 에서만 만들어지므로 여기에 없습니다.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "comments"],
+      "properties": {
+        "source": { "type": "string", "enum": ["t3-inline", "chat", "fanout"] },
+        "doc": { "type": "string", "minLength": 1 },
+        "thread": { "type": "string", "minLength": 1 },
+        "comments": { "type": "array", "items": { "$ref": "#/$defs/comment" } }
+      }
+    },
+    "comment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text"],
+      "properties": {
+        "text": { "type": "string", "minLength": 1 },
+        "reviewer": { "type": "string", "minLength": 1 },
+        "thread": { "type": "string", "minLength": 1 },
+        "target": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "startLine": { "type": "integer", "minimum": 1, "maximum": 999999999 },
+            "endLine": { "type": "integer", "minimum": 1, "maximum": 999999999 },
+            "quote": { "type": "string" }
+          }
+        }
+      }
+    },
+    "reviewers": {
+      "description": "reviewers.json. provider 는 T3 의 providerInstanceId, options 는 modelSelection.options 로 그대로 넘어갑니다.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "reviewers"],
+      "properties": {
+        "version": { "type": "integer", "enum": [1] },
+        "reviewers": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/reviewer" }
+        }
+      }
+    },
+    "reviewer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "model"],
+      "properties": {
+        "provider": { "type": "string", "minLength": 1 },
+        "model": { "type": "string", "minLength": 1 },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "value"],
+            "properties": { "id": { "type": "string", "minLength": 1 }, "value": { "type": "string", "minLength": 1 } }
+          }
+        }
+      }
+    }
+  }
+}
