@@ -9,7 +9,7 @@ import { judgeNotes, splitSentences } from '../audit.ts';
 import { connectExplainer, explainerExists, explainerRel, writeExplainer, type Explained } from '../explain.ts';
 import { explain } from './explain.ts';
 import { notify } from '../notify.ts';
-import { processedMessage, type Links, type SourceInfo } from '../notify-text.ts';
+import { processedMessage, type Links, type NotifyMessage, type SourceInfo } from '../notify-text.ts';
 import { DISTILL_VERSION, MAX_QUOTE, evidenceInRaw, forLlm, isClaimSentence, lintClaim, mainLength, maxClaims, normalizeClaim, numbersNotInRaw, renderClaim, splitForLlm, type Claim, type Quote } from '../distill.ts';
 
 function selfFile(name: string) {
@@ -494,15 +494,15 @@ function sourceOf(item: Q.Item, data?: { title?: string; author?: string }): Sou
 }
 
 /** 알림은 부가 기능이다. 문구를 만들다 실패해도 이미 커밋한 글을 failed로 바꾸지 않는다 */
-async function notifyProcessed(make: () => string) {
-  let text: string;
+async function notifyProcessed(make: () => string | NotifyMessage) {
+  let msg: string | NotifyMessage;
   try {
-    text = make();
+    msg = make();
   } catch (e: any) {
     log('알림 문구 생성 실패(처리 결과에는 영향 없음):', String(e?.message).slice(0, 160));
     return;
   }
-  await notify(text);
+  await notify(msg);
 }
 
 /** 알림 링크 재료. 원자 노트는 writeReduced가 쓴 notes/<이름>.md에서 이름을 얻는다(제목과 파일 이름이 다를 수 있다) */

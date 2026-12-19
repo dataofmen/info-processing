@@ -331,6 +331,29 @@ test('notify posts to Telegram sendMessage with chat_id, clipped text, and no li
   assert.equal(tgHits.length, 1);
   assert.equal(tgHits[0].body.text.length, 4000);
   assert.ok(tgHits[0].body.text.endsWith('...'));
+
+  tgHits.length = 0;
+  const linkEntities = [{ type: 'text_link', offset: 0, length: 2, url: 'https://box.ts.net:4321/n/a' }];
+  await notify({ text: '출처 노트', entities: linkEntities });
+  assert.equal(tgHits.length, 1);
+  assert.deepEqual(tgHits[0].body, {
+    chat_id: '987654321',
+    text: '출처 노트',
+    entities: linkEntities,
+    link_preview_options: { is_disabled: true },
+  });
+
+  tgHits.length = 0;
+  const longText = `링크 ${'가'.repeat(4500)} 끝`;
+  const mixedEntities = [
+    { type: 'text_link', offset: 0, length: 2, url: 'https://box.ts.net:4321/n/keep' },
+    { type: 'text_link', offset: 3995, length: 4, url: 'https://box.ts.net:4321/n/cross' },
+    { type: 'text_link', offset: 4100, length: 2, url: 'https://box.ts.net:4321/n/drop' },
+  ];
+  await notify({ text: longText, entities: mixedEntities });
+  assert.equal(tgHits.length, 1);
+  assert.equal(tgHits[0].body.text.length, 4000);
+  assert.deepEqual(tgHits[0].body.entities, [mixedEntities[0]]);
 });
 
 test('/ops renders Muse Bot tailnet MCP panel without Grok registration instructions', async () => {
