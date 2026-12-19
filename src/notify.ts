@@ -1,6 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import { config } from './config.ts';
+import type { NotifyMessage, TextLinkEntity } from './notify-text.ts';
 import { log } from './util.ts';
 
 /**
@@ -147,14 +148,37 @@ export async function checkTelegram(): Promise<{ ok: boolean; detail: string } |
   }
 }
 
-export async function notify(text: string) {
+function formatForLog(text: string, entities?: TextLinkEntity[]): string {
+  if (!entities?.length) return text;
+  const sorted = [...entities].sort((a, b) => a.offset - b.offset);
+  let out = '';
+  let pos = 0;
+  for (const e of sorted) {
+    if (e.offset < pos || e.length <= 0 || e.offset + e.length > text.length) continue;
+    out += `${text.slice(pos, e.offset)}${text.slice(e.offset, e.offset + e.length)}(${e.url})`;
+    pos = e.offset + e.length;
+  }
+  return out + text.slice(pos);
+}
+
+export async function notify(msg: string | NotifyMessage) {
+  const text = typeof msg === 'string' ? msg : msg.text;
+  const rawEntities = typeof msg === 'string' ? undefined : msg.entities;
   const { botToken, chatId } = config.telegram;
   if (!botToken || !chatId) {
-    log('[알림]', text.replace(/\n/g, ' | '));
+    log('[알림]', formatForLog(text, rawEntities).replace(/\n/g, ' | '));
     return;
   }
-  const clipped = text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT - 3)}...` : text;
-  const payload = { chat_id: chatId, text: clipped, link_preview_options: { is_disabled: true } };
+  const truncated = text.length > MAX_TEXT;
+  const maxEnd = truncated ? MAX_TEXT - 3 : text.length;
+  const clipped = truncated ? `${text.slice(0, maxEnd).toWellFormed()}...` : text.toWellFormed();
+  const entities = rawEntities?.filter((e) => e.offset >= 0 && e.length > 0 && e.offset + e.length <= maxEnd);
+  const payload = {
+    chat_id: chatId,
+    text: clipped,
+    ...(entities?.length ? { entities } : {}),
+    link_preview_options: { is_disabled: true },
+  };
   try {
     const r = await telegramCall('sendMessage', payload, 10000);
     if (!r.ok) log('telegram 전송 실패', r.status);
