@@ -1,6 +1,6 @@
 import { config } from './config.ts';
 import * as Q from './queue.ts';
-import { gitCommit, log, readJson, recoverInterrupted, withLock, writeJson } from './util.ts';
+import { gitCommit, log, readJson, recoverInterrupted, rotateLog, withLock, writeJson } from './util.ts';
 import { initKnowledge } from './init.ts';
 import { runCapture } from './stages/capture.ts';
 import { runProcess } from './stages/process.ts';
@@ -143,7 +143,7 @@ async function health() {
   const exLine = exHalted ? `\n해설 노트 채우기 ⛔ 멈춰 있음(${exHalted.reason})` : '';
   const oldLine = old.pending.length + old.failed.length ? `\n재증류 남은 출처 ${old.pending.length}건${old.failed.length ? ` · 실패 ${old.failed.length}건` : ''}${stopped ? ` · ⛔ 멈춰 있음(${stopped.reason})` : ''}` : '';
   await notify(
-    `📋 일일 상태 ${today}\n수집 ${todays}건 · 대기 ${(c.queued || 0) + (c.captured || 0) + (c.triaged || 0)} · 증류 대기 ${c.reduced || 0} · 보류 ${c.waiting || 0} · 실패 ${c.failed || 0}\n최근 3일 수집 성공률 ${ops.capture_rate}% · 부분 저장 ${ops.partial_rate}% · 원자 노트 ${ops.claims}개\n검증 문제 ${problems.length}건${pending ? ` · 대화 지식 후보 ${pending}건 검토 대기(웹 UI 운영 화면)` : ''}${relations ? ` · 관계 후보 ${relations}건 검토 대기(/ops/relations)` : ''}${oldLine}${exLine}${exposure}\n진단: ${action}`,
+    `📋 일일 상태 ${today}\n수집 ${todays}건 · 대기 ${(c.queued || 0) + (c.captured || 0) + (c.triaged || 0)} · 주제 반영 대기 ${c.reduced || 0} · 보류 ${c.waiting || 0} · 실패 ${c.failed || 0}\n최근 3일 수집 성공률 ${ops.capture_rate}% · 부분 저장 ${ops.partial_rate}% · 원자 노트 ${ops.claims}개\n검증 문제 ${problems.length}건${pending ? ` · 대화 지식 후보 ${pending}건 검토 대기(웹 UI 운영 화면)` : ''}${relations ? ` · 관계 후보 ${relations}건 검토 대기(/ops/relations)` : ''}${oldLine}${exLine}${exposure}\n진단: ${action}`,
   );
 }
 
@@ -184,8 +184,18 @@ async function serve() {
     ['ops-snapshot', '08:05', async () => { saveOpsSnapshot(3); }],
     ['retry-login', '08:10', () => capture(true)],
   ];
+  const serveLog = path.join(config.stateDir, 'serve.log');
+  const safeRotateLog = () => {
+    try {
+      rotateLog(serveLog);
+    } catch (e: any) {
+      log('로그 로테이션 실패:', e.message);
+    }
+  };
+  safeRotateLog();
   const statePath = path.join(config.stateDir, 'schedule.json');
   const tick = async () => {
+    safeRotateLog();
     const d = new Date();
     const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     const day = d.toLocaleDateString('sv');
@@ -286,7 +296,7 @@ async function main() {
         log('관계 제안 재시도:', i.id);
       }
       for (const i of Q.all().filter((i) => i.status === 'failed' || (i.status === 'waiting' && flag('--waiting')))) {
-        Q.save(Object.assign(i, { status: i.raw ? 'captured' : 'queued', attempts: 0, error: undefined, waiting_stage: undefined }));
+        Q.save(Object.assign(i, { status: i.raw ? 'captured' : 'queued', attempts: i.raw ? i.attempts : 0, error: undefined, waiting_stage: undefined }));
         log('재시도 대기열:', i.id);
       }
       return;

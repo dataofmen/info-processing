@@ -12,11 +12,13 @@ export type OpsMetrics = ReturnType<typeof opsMetrics>;
 export function opsMetrics(days = 3) {
   const since = Date.now() - ageMs(days);
   const items = Q.all().filter((i) => Date.parse(i.created_at) >= since);
-  const attempted = items.filter((i) => (i.attempts || 0) > 0);
+  const attempted = items.filter((i) => (i.attempts || 0) > 0 || !!i.raw);
   const captured = items.filter((i) => !!i.raw);
   const failed = items.filter((i) => i.status === 'failed');
   const waiting = items.filter((i) => i.status === 'waiting');
-  const pending = items.filter((i) => ['queued', 'captured', 'triaged', 'reduced'].includes(i.status));
+  const pendingProcess = items.filter((i) => ['queued', 'captured', 'triaged'].includes(i.status));
+  const pendingReflect = items.filter((i) => i.status === 'reduced');
+  const pendingCount = pendingProcess.length + pendingReflect.length;
 
   const platform: Record<string, { total: number; captured: number; failed: number; waiting: number }> = {};
   for (const i of items) {
@@ -56,7 +58,8 @@ export function opsMetrics(days = 3) {
   const badPlatforms = Object.entries(platform).filter(([, v]) => v.total >= 2 && v.failed + v.waiting > 0);
   for (const [name, v] of badPlatforms) suggestions.push(`${name}: 최근 ${v.total}건 중 실패 ${v.failed} · 로그인 보류 ${v.waiting}건입니다.`);
   if (problems.length) suggestions.push(`지식 검증 문제 ${problems.length}건이 있습니다. 깨진 링크·출처 누락을 우선 수정하세요.`);
-  if (pending.length >= 10) suggestions.push(`처리 대기 ${pending.length}건입니다. process 실행 빈도 또는 1회 처리 상한을 검토하세요.`);
+  if (pendingProcess.length >= 10) suggestions.push(`처리 대기 ${pendingProcess.length}건입니다. process 실행 빈도 또는 1회 처리 상한을 검토하세요.`);
+  if (pendingReflect.length >= 10) suggestions.push(`주제 반영(reflect) 대기 ${pendingReflect.length}건입니다. reflect 실행 결과와 LLM 한도를 확인하세요.`);
   if (!suggestions.length) suggestions.push('최근 운영 지표에서 즉시 조치가 필요한 이상 징후가 없습니다.');
 
   return {
@@ -68,7 +71,7 @@ export function opsMetrics(days = 3) {
     capture_rate: captureRate,
     failed: failed.length,
     waiting: waiting.length,
-    pending: pending.length,
+    pending: pendingCount,
     partial,
     partial_rate: partialRate,
     recent_raw: recentRaw,
