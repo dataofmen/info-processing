@@ -49,10 +49,11 @@ pipeline (이 저장소, 코드)          data/ (맥미니 로컬, git 제외)
 | 09:00 | 기존 출처에 해설 노트 채우기(`EXPLAIN_PER_RUN`을 정한 동안, 해설 없는 출처가 있을 때만) | agy(Gemini) → Claude, 검수는 Claude → agy:gemini-4-neon-medium |
 
 ## 수집 방법
-- **뮤즈 봇**(주 진입점): tailnet 안의 뮤즈 봇 대화에서 "이거 저장해 줘 <URL>"처럼 말한다. 뮤즈 봇이 `capture_url`을 부른다. "깊게"·"자세히"라고 하면 깊게 증류, URL 외에 덧붙인 말은 메모가 된다. 연결 방법은 아래 [뮤즈 봇 연결](#뮤즈-봇-연결-tailnet-전용-mcp).
-- **파일**: PDF, Web Clipper로 "파일로 저장"한 `.md`, `.html`은 웹 UI 홈의 **파일 수집**으로 올린다(50MB 이하). 같은 내용의 파일은 이름이 달라도 한 번만 받는다.
-- **웹 UI**: 홈 상단 URL 입력칸.
-- **MCP**(Claude Code·ChatGPT 등): `capture_url` 도구.
+- **텔레그램 봇**(추천 1순위, Tailscale 불필요): 알림을 받는 같은 봇 채팅방에 URL(여러 개 가능), `!`(깊게, 맨 앞 또는 단독 토큰), 메모, PDF·`.md`(Web Clipper)·`.html` 파일(20MB 이하)을 보낸다. `/status`로 대기열을 본다. `TELEGRAM_CHAT_ID` 한 곳만 허용하며 `getUpdates` 롱폴링으로 동작한다(공개 포트 없음, AI 미개입). 알림 전용으로만 쓰려면 `.env`에 `TELEGRAM_INBOUND=0`.
+- **iOS 단축어 / Raycast**(추천 2순위, tailnet 전용): `POST https://<맥미니>.<tailnet>.ts.net:4321/api/capture`에 `Content-Type: application/json`으로 `{"url": "...", "memo": "", "deep": false}`(또는 공유 시트 원본 `{"text": "..."}`)를 보낸다. 응답은 `{ ok, id, url, status, duplicate, promoted, message }` JSON이다.
+- **브라우저 북마클릿**(`/quick`, tailnet 전용): 운영 화면(`/ops`)의 "빠른 수집" 패널에서 북마클릿 코드를 복사해 북마크 주소로 저장한다. 누르면 현재 URL이 미리 채워진 확인 폼이 열리며, Enter나 버튼으로 수집한다(`GET /quick` 자체는 대기열에 넣지 않는다).
+- **웹 UI · 파일**: 홈 상단 URL 입력칸과 **파일 수집**(PDF, Web Clipper `.md`, `.html`, 50MB 이하). 같은 내용의 파일은 이름이 달라도 한 번만 받는다.
+- **MCP**(뮤즈 봇·Claude Code·ChatGPT 등): `capture_url` 도구. 결정적 수집은 위 경로를 쓰고 MCP는 검색·질의·대화 지식 제안 위주로 쓰는 것을 권한다. 연결 방법은 아래 [뮤즈 봇 연결](#뮤즈-봇-연결-tailnet-전용-mcp).
 
 수집 URL은 공개 웹(`http`·`https`)만 받는다. `file://`, `localhost`, 사설·Tailscale IP, `*.ts.net`·`*.local` 같은 내부 주소는 대기열에 넣지 않고, 리다이렉트로 내부 주소에 닿아도 버린다(tailnet 전용 MCP라도 뮤즈 봇 등 AI 호출자가 웹 내용으로 프롬프트 인젝션당해 로컬 파일이나 내부 서비스를 수집시키는 것을 막는다).
 
