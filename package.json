@@ -1,7 +1,7 @@
 {
   "name": "info_processing",
   "version": "0.1.0",
-  "description": "Grok(MCP 커넥터)에게 URL을 주면 원문 저장 → AI 증류 → 주제 지도 → 웹 UI·MCP로 꺼내 쓰는 개인 지식 파이프라인",
+  "description": "뮤즈 봇(tailnet MCP)에게 URL을 주면 원문 저장 → AI 증류 → 주제 지도 → 웹 UI·MCP로 꺼내 쓰는 개인 지식 파이프라인",
   "main": "index.js",
   "scripts": {
     "typecheck": "tsc --noEmit",

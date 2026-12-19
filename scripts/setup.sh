@@ -27,11 +27,10 @@ command -v pdftotext >/dev/null || brew install poppler
 command -v ollama >/dev/null || brew install ollama
 npm ci --no-audit --no-fund
 
-echo "== 2. 로컬 모델 (임베딩·분류)"
+echo "== 2. 로컬 모델 (임베딩)"
 (brew services start ollama >/dev/null 2>&1 || true)
 sleep 3
 ollama pull bge-m3 || echo "  ⚠️ bge-m3 받기 실패 — 의미 검색 없이 전문 검색만 동작"
-ollama pull qwen3:14b || echo "  ⚠️ qwen3:14b 받기 실패 — 분류는 다음 프로바이더(agy)가 맡음"
 
 # 복원·초기화 중에 서비스가 대기열을 건드리지 않게 먼저 멈춘다
 launchctl bootout gui/$(id -u) "$PLIST" 2>/dev/null || true
@@ -66,6 +65,6 @@ cat <<'MSG'
     원격 접근(웹 UI):              tailscale serve --bg 4321               (tailnet 전용)
     뮤즈 봇·MCP 연결:              tailscale serve --bg --https=9446 4322  (tailnet 전용, Funnel 아님) → README의 "뮤즈 봇 연결"
  d. GitHub 비공개 저장소 연결(선택): scripts/connect-github.sh
- e. CLI 로그인 확인:              agy / codex / claude 를 한 번씩 실행해 로그인
+ e. CLI 로그인 확인:              agy / claude 를 한 번씩 실행해 로그인
  다 채운 뒤: launchctl kickstart -k gui/$(id -u)/com.hm.info-pipeline && npm run cli -- doctor
 MSG

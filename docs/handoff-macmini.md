@@ -60,8 +60,9 @@
   - 맥미니 `.env`의 `MCP_PUBLIC_URL`을 `https://<맥미니>.<tailnet>.ts.net:9446/mcp`로 바꾸고 서비스 재시작 후 `npm run cli -- doctor` 확인
   - tailnet 안의 뮤즈 봇에 위 MCP 주소와 `Authorization: Bearer <MCP_TOKEN>` 헤더를 등록하고 `status`·`capture_url` 동작 확인(후보 승인은 웹 UI `/ops/candidates`에서 사람만, MCP 승인 도구는 없음)
   - 기존 Grok 커스텀 커넥터 제거
-- [ ] **Claude Code 로그인**: 맥미니에서 `claude` 실행 → `/login`. 끝나면 `.env`의 `LLM_REFLECT_ORDER`를 `claude`로 되돌려도 된다
-- [ ] (선택) agy 설치·로그인. 없으면 분류는 Ollama, 증류는 codex가 맡는다
+- [ ] **Claude Code 로그인·토큰 갱신**: 맥미니의 현재 `claude` 로그인은 2026-12-25 만료 예정이다. 만료 전 `claude auth login` 또는 무인 실행용 `claude setup-token`으로 갱신한다.
+- [ ] **LLM 설정 마이그레이션 (D29 반영 배포 시)**: 맥미니 `.env`에서 `codex`와 `ollama` 분류 설정을 정리하고 `LLM_TRIAGE_ORDER=agy,claude`, `LLM_REDUCE_ORDER=agy,claude`, `LLM_REFLECT_ORDER=claude,agy:gemini-4-neon-medium`, `CLAUDE_MODEL=sonnet`, `CLAUDE_TIMEOUT_MS=360000`으로 갱신한다. `redistill`이 완료(`pending 0`) 상태면 `REDISTILL_PER_RUN=0`으로 조정하고, 서비스 재시작 후 `npm run cli -- doctor`에서 미지원 프로바이더 경고가 없는지 확인한다. (Ollama `bge-m3` 임베딩은 검색·D27 에포트 연결용으로 유지한다.)
+- [ ] (선택) `agy` 모델 목록은 `agy models`로 확인한다. 기본값은 `AGY_MODEL=gemini-4-hydrogen-low`다.
 - [ ] (선택) Imgur: README "Imgur 연결"
 - [ ] **에포트 연결(D27)**: 맥미니 `.env`에 `VAULT_DIR=data/vault`(예)와 `VAULT_REMOTE=<vault git 주소>`를 넣고 재시작. `serve`가 받아 오고 30분마다 pull한다. vault 사본은 그 자체로 git 저장소라 `backup`에 들어가지 않는다. 확인은 `doctor`의 "에포트 연결" 줄과 웹 UI `/efforts`. `OLLAMA_URL`이 127.0.0.1이어야 켜진다
 - [ ] 노트북 Claude Code의 MCP 주소를 tailnet `tailscale serve` 주소(:9446)로 등록. 노트북 `.env`는 시험용 경로, 텔레그램 비움, `GIT_PUSH=0`
@@ -109,7 +110,7 @@ npm run cli -- doctor
 - **FileVault 유지, 자동 로그인 안 씀**(2026-11-28). 맥미니에 MCP·ntfy 토큰, GitHub 로그인, X 세션 쿠키, 다른 서비스의 SSH 키가 있어 도난·디스크 분리 시 노출을 막는 쪽을 택했다. 서비스가 몇 시간 멈춰도 받은 데이터는 그대로이고, 다시 켜지면 밀린 증류를 바로 처리한다.
   - 예상 못 한 재부팅(정전·업데이트) 뒤에는 FileVault 잠금 화면에서 멈춘다. 맥미니 앞에서 비밀번호를 한 번 넣으면 그 사용자로 로그인되고 서비스가 시작된다. 같은 기기의 다른 서비스도 그때까지 멈춘다.
   - 계획된 재시작은 `sudo fdesetup authrestart`(잠금 화면 없이 다시 켜짐).
-  - 매일 08:00 ntfy 상태 알림이 오지 않으면 멈춘 것으로 본다. 정전이 잦으면 FileVault를 끄기보다 UPS를 단다.
+  - 매일 08:00 텔레그램 상태 알림이 오지 않으면 멈춘 것으로 본다. 정전이 잦으면 FileVault를 끄기보다 UPS를 단다.
 - **자동 reflect 유지**(2026-11-29). D20 뒤에도 새벽 주제 지도 갱신은 계속 돈다. 그 결과는 재료다(PLAN D20).
 - **운영 기기 표시와 `deploy.sh`**(2026-11-29, PLAN D21). 2026-11-28에 제안만 해 두었던 세 가지를 정했다.
   1. `scripts/deploy.sh`: 맥미니에서 한 번에 반영(3-3).
@@ -124,7 +125,7 @@ npm run cli -- doctor
 ## 5. 확인 못 한 것
 - Grok 커넥터 실제 등록(Funnel 8443 포트, 주소 끝 토큰 방식은 xAI 문서에 없음)과 Grok에서 `capture_url` → 수집 → 증류까지의 전체 흐름
 - 맥미니에서의 실제 수집(X 로그인은 됨, 실제 글 수집은 아직), PDF 수집, Imgur 업로드
-- ntfy는 전송 응답(200)까지만 확인. 휴대폰 수신은 사람이 확인
+- 텔레그램 알림은 `doctor`의 `checkTelegram`으로 인증 상태를 확인한다. 휴대폰 수신은 사람이 확인
 
 ## 6. 참고: T3 Code로 여러 기기를 다룰 때 (2026-11-28 조사)
 - 스레드는 시작한 기기에 묶인다. 한 스레드가 여러 기기에서 명령을 실행하지 않는다. 그 기기가 켜져 있어야 한다.

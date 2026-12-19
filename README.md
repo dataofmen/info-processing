@@ -5,7 +5,7 @@
 ## 요구 사항
 - macOS 상시 실행 기기(맥미니 권장), Node.js 22.18 이상
 - Tailscale(tailnet 전용 원격 접근·뮤즈 봇 MCP 연결), 알림을 받을 텔레그램 봇(선택)
-- LLM CLI 중 하나 이상: Antigravity(agy), Codex, Claude Code, Ollama
+- LLM CLI: Antigravity(agy, Gemini 구독) + Claude Code(claude). 로컬 임베딩(`bge-m3`)·D27 에포트 연결은 Ollama 사용
 - 공개 웹 글·PDF 전용. 사내·비공개 정보는 넣지 않는다
 
 ## 구조
@@ -40,13 +40,13 @@ pipeline (이 저장소, 코드)          data/ (맥미니 로컬, git 제외)
 ## 일정 (맥미니 로컬 시각)
 | 시각 | 작업 | 실행 주체 |
 |---|---|---|
-| 수시 | 새 URL 수집(스크립트) 직후 분류·증류·노트 생성까지 즉시 처리. 깊게·가볍게 등급은 해설 노트도 함께 쓴다 | 수집은 스크립트, 분류·증류·해설은 Ollama → agy → Codex → Claude, 검수는 Claude → Codex |
-| 12:00 · 19:00 · 02:00 | 누락·밀린 항목 분류 + reduce 복구 배치 | Ollama → agy → Codex → Claude |
-| 03:30 | reflect + reweave (증분), 이어서 관계 제안(새로 증류된 글만, 후보로 저장) | Claude (한도면 다음 날로) · 관계 제안은 agy → Codex → Claude |
-| 05:20 | 옛 형식 노트 재증류(`REDISTILL_PER_RUN`을 정한 동안, 남은 출처가 있을 때만) + 새 노트 reflect | agy → Codex → Claude |
+| 수시 | 새 URL 수집(스크립트) 직후 분류·증류·노트 생성까지 즉시 처리. 깊게·가볍게 등급은 해설 노트도 함께 쓴다 | 수집은 스크립트, 분류·증류·해설은 agy(Gemini) → Claude, 검수는 Claude → agy:gemini-4-neon-medium |
+| 12:00 · 19:00 · 02:00 | 누락·밀린 항목 분류 + reduce 복구 배치 | agy(Gemini) → Claude |
+| 03:30 | reflect + reweave (증분), 이어서 관계 제안(새로 증류된 글만, 후보로 저장) | Claude → agy:gemini-4-neon-medium · 관계 제안은 agy(Gemini) → Claude |
+| 05:20 | 옛 형식 노트 재증류(`REDISTILL_PER_RUN`을 정한 동안, 남은 출처가 있을 때만) + 새 노트 reflect | agy(Gemini) → Claude |
 | 08:00 | 일일 상태 + 최근 3일 품질 진단 알림 (Telegram) | 스크립트 |
 | 08:10 | 로그인 대기 항목 재시도 | 스크립트 |
-| 09:00 | 기존 출처에 해설 노트 채우기(`EXPLAIN_PER_RUN`을 정한 동안, 해설 없는 출처가 있을 때만) | agy → Codex → Claude, 검수는 Claude → Codex |
+| 09:00 | 기존 출처에 해설 노트 채우기(`EXPLAIN_PER_RUN`을 정한 동안, 해설 없는 출처가 있을 때만) | agy(Gemini) → Claude, 검수는 Claude → agy:gemini-4-neon-medium |
 
 ## 수집 방법
 - **뮤즈 봇**(주 진입점): tailnet 안의 뮤즈 봇 대화에서 "이거 저장해 줘 <URL>"처럼 말한다. 뮤즈 봇이 `capture_url`을 부른다. "깊게"·"자세히"라고 하면 깊게 증류, URL 외에 덧붙인 말은 메모가 된다. 연결 방법은 아래 [뮤즈 봇 연결](#뮤즈-봇-연결-tailnet-전용-mcp).
@@ -252,7 +252,7 @@ LLM 제품 팀의 평가 담당자가 자기 팀의 회귀 사고를 돌아보�
 | 증류가 제대로 돌고 있다 | 실패 건수 | 3건 연속 실패, 또는 5건 이상 중 30% 초과 실패 |
 | 검수가 실제로 돌았다 | 검수 실행 여부 | 3번 이어서 못 함 |
 
-멈추면 알림(`⛔ 멈춤: 이유`)이 가고, `npm run cli -- retry` 전까지 일정으로는 돌지 않는다. 기록은 웹 UI 운영 화면(`/ops`의 "원자 노트 재증류": 남은 출처, 멈춤 여부, 최근 실행의 증거, 마지막 알림 전송 결과)이나 `redistill --status`로 본다(최근 5회). 알림 토큰이나 채팅이 거절되면 알림은 조용히 사라지므로 `doctor`가 "텔레그램 알림"으로 인증 여부를 확인한다. 전수 검수 모델은 `LLM_REVIEW_ORDER`(기본 `claude,codex`), 표본 재검수 모델은 `LLM_AUDIT_ORDER`(기본 `codex,agy:gemini-4-neon-medium,claude`, 증류·전수 검수에 쓴 모델은 건너뜀), 표본 수는 `AUDIT_PER_RUN`(기본 3). `agy:<모델>`·`ollama:<모델>`은 같은 도구를 그 모델로 부른다. 독립성은 이름이 아니라 실제 모델로 가린다: 노트를 쓴 모델에게는 검수를 맡기지 않고, 다른 모델이 없으면 검수하지 못한 것으로 친다. 새로 수집한 글도 같은 전수 검수를 거치며(`REVIEW_ON_DISTILL=0`이면 끔), 검수가 실패하면 `reviewed` 없이 쓴다.
+멈추면 알림(`⛔ 멈춤: 이유`)이 가고, `npm run cli -- retry` 전까지 일정으로는 돌지 않는다. 기록은 웹 UI 운영 화면(`/ops`의 "원자 노트 재증류": 남은 출처, 멈춤 여부, 최근 실행의 증거, 마지막 알림 전송 결과)이나 `redistill --status`로 본다(최근 5회). 알림 토큰이나 채팅이 거절되면 알림은 조용히 사라지므로 `doctor`가 "텔레그램 알림"으로 인증 여부를 확인한다. 전수 검수 모델은 `LLM_REVIEW_ORDER`(기본 `claude,agy:gemini-4-neon-medium`), 표본 재검수 모델은 `LLM_AUDIT_ORDER`(기본 `agy:gemini-4-neon-medium,claude:opus,claude`, 증류·전수 검수에 쓴 모델은 건너뜀), 표본 수는 `AUDIT_PER_RUN`(기본 3). `agy:<모델>`·`claude:<모델>`·`ollama:<모델>`은 같은 도구를 그 모델로 부른다. 독립성은 이름이 아니라 실제 모델로 가린다: 노트를 쓴 모델에게는 검수를 맡기지 않고, 다른 모델이 없으면 검수하지 못한 것으로 친다. 새로 수집한 글도 같은 전수 검수를 거치며(`REVIEW_ON_DISTILL=0`이면 끔), 검수가 실패하면 `reviewed` 없이 쓴다.
 
 ```bash
 npm run cli -- redistill --status        # 남은 출처·실패한 출처·멈춤 여부·최근 실행의 증거
