@@ -34,11 +34,11 @@ export const config = {
   mcpPublicUrl: env.MCP_PUBLIC_URL || '',
   /** 알림에 넣을 웹 UI 주소(예: https://<기기>.ts.net:4321). tailnet 안에서만 열린다. 비면 알림에 링크를 넣지 않는다 */
   webUrl: /^https?:\/\//.test(env.WEB_URL || '') ? (env.WEB_URL as string).replace(/\/+$/, '') : '',
-  /** 알림(Telegram). 토큰 또는 채팅 ID가 비면 알림은 로그에만 남는다 */
   telegram: {
     apiUrl: (env.TELEGRAM_API_URL || 'https://api.telegram.org').replace(/\/+$/, ''),
     botToken: env.TELEGRAM_BOT_TOKEN || '',
     chatId: env.TELEGRAM_CHAT_ID || '',
+    inbound: env.TELEGRAM_INBOUND !== '0',
   },
   imgur: {
     clientId: env.IMGUR_CLIENT_ID || '',

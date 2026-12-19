@@ -6,6 +6,16 @@ import { assertPublicUrl } from './url-guard.ts';
 import { ensureDir, makeId, normalizeUrl, now, platformOf, readJson, writeJson } from './util.ts';
 
 export type Status = 'queued' | 'captured' | 'triaged' | 'reduced' | 'done' | 'failed' | 'waiting';
+export const STATUS_LABEL: Record<Status, string> = {
+  queued: '대기',
+  captured: '수집됨',
+  triaged: '분류됨',
+  reduced: '증류됨',
+  done: '완료',
+  failed: '실패',
+  waiting: '보류',
+};
+export const statusLabel = (s: string): string => STATUS_LABEL[s as Status] ?? s;
 export type Tier = 'deep' | 'light' | 'archive';
 
 export type Item = {
@@ -15,8 +25,7 @@ export type Item = {
   status: Status;
   force_deep?: boolean;
   memo?: string;
-  origin: 'mcp' | 'cli' | 'web' | 'telegram'; // telegram: 봇을 없애기 전에 들어온 항목
-  chat_id?: number; // 봇을 없애기 전에 들어온 항목
+  origin: 'mcp' | 'cli' | 'web' | 'telegram';
   file?: string; // 업로드된 파일(PDF·Web Clipper md·html)
   tier?: Tier;
   raw?: string;
