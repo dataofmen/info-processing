@@ -43,6 +43,7 @@
 | D23 | (2026-11-30) claim 사이에 **유형 관계**를 둔다(박문호의 순서화·대칭화): 선택 속성 `upstream`(인과·순서 선행), `symmetry_pair`(대립·보완 쌍), `contradicts`(반론). 값은 `"[[제목]]"` 리스트뿐, 폴더 구조는 그대로. ① 역관계(downstream 등)는 상대 노트에 쓰지 않는다(조회는 Breadcrumbs implied relations·Dataview) ② 증류가 제안해도 **후보로만** 저장하고, 사람이 웹 UI(`/ops/relations`)에서 승인한 것만 출발 claim에 쓴다(리스트 + 본문 `## 관계` 한 줄) ③ 근거 구절은 코드가 원문(raw)과 대조한다. 원문에 없으면 "확인 필요"이고 원문 구절을 넣기 전에는 승인되지 않는다 ④ 기존 `## 관련`의 무유형 링크는 승격하지 않는다. 새로 증류된 claim과 같은 주제의 claim 사이부터 채운다 ⑤ `topics`(계층)는 재사용하지 않고, `up`/`down` 이름과 중첩 객체는 쓰지 않는다 | 무유형 링크만으로는 "무엇이 먼저인가·무엇과 짝인가·무엇을 반박하는가"를 물을 수 없다. 관계는 AI가 지어내기 쉬우므로 사람 승인과 원문 대조를 거친다(D20 "지식은 사람이 쓴다"). 한쪽에만 쓰면 양쪽이 어긋날 일이 없고, 속성 UI가 리스트를 그대로 보여 준다 |
 | D27 | (2026-12-08) **vault 다리**: 활성 에포트와 원자 노트를 잇는다(읽기 전용). ① vault `Efforts/`의 `type: effort`·`status: active` 노트에서 제목과 `## 왜 중요한가`·`## 텐션`·`## 열린 질문`·`## 프로브`만 읽는다(2000자까지). 넷을 합쳐 20자가 안 되면 "내용 부족"으로 표시하고 잇지 않는다 ② 에포트 글을 로컬 임베딩해 모든 원자 노트와의 유사도를 구하고, **에포트마다 자신의 유사도 분포로 표준화한 z ≥ 3**(`EFFORT_LINK_Z`)인 노트만 잇는다(가까운 순 7개까지 표시) ③ 고리 지표 "최근 7일 원자 노트 중 활성 에포트와 이어진 비율"(전체 비율과 함께)을 웹 UI `/efforts`·`/ops`에, `doctor`에는 개수만 보인다 ④ vault 글은 이 기기를 떠나지 않는다: 임베딩은 루프백 Ollama(127.0.0.1·localhost·::1)에만, 아니면 기능을 끈다. LLM에 넣지 않고, MCP에 내놓지 않고(부르는 쪽 Grok이 외부 서비스), knowledge·vault·index.db·`STATE_DIR` 어디에도 쓰지 않는다(메모리 캐시뿐) ⑤ `serve`가 시작할 때와 30분마다 vault 사본을 맞춘다(`VAULT_REMOTE`에서 clone, 이후 `pull --ff-only`). vault에 쓰는 것은 이것뿐이다 | D20 "다음 작업 후보" 1번(수집을 활성 에포트에 묶기)의 전제였던 사람 노트가 생겼다(활성 에포트 6개). D1 경계는 루프백 임베딩으로 지킨다. 2026-12-08 운영 측정(원자 노트 1,054개, bge-m3): 에포트별 유사도 중앙값이 글 길이에 따라 0.33~0.46으로 달라 절대 기준 하나는 치우친다. 절대 0.5로 자르면 노트의 25%가 "이어져" 잡음이고, 템플릿만 있는 에포트 하나는 엉뚱한 노트와 이어졌다. 그래서 에포트마다 z 점수로 자르고 내용 부족은 잇지 않는다. 결과를 사람 영역에 쓰지 않으므로(증강, 자동화 아님) 연결을 보고 무엇을 할지는 사람이 정한다 |
 | D28 | (2026-12-18) 진입점을 Grok 커스텀 커넥터(D19·D14b)에서 **뮤즈 봇(tailnet 전용 MCP HTTP)**으로 바꾸고 **Tailscale Funnel을 끈다**. ① MCP(HTTP)와 웹 UI 모두 `tailscale serve`로 tailnet 전용 유지 ② `src/exposure.ts`는 공개 Funnel 0건을 정상으로 본다(웹 UI·MCP 공개는 `fail`, 그 밖의 공개는 `warn`) ③ 기존 안전장치(`url-guard`, `MCP_TOKEN` 필수, `MCP_PATH_TOKEN` 기본 끔, MCP 승인 도구 없음·웹 UI 사람 전용 승인)는 그대로 둔다 | 뮤즈 봇이 tailnet 안에서 동작하므로 MCP를 공개 인터넷에 열 이유가 사라졌다. 외부 공격면과 Funnel 장애 원인을 없애되, AI 호출자 프롬프트 인젝션 대비 안전장치는 유지한다 |
+| D29 | (2026-12-19) LLM 실행 프로바이더 기본값을 **Claude Code(`claude`) + Gemini 구독(`agy`)**으로 통합하고 `codex`를 제거한다. Ollama는 로컬 임베딩(`bge-m3`, 검색·D27 에포트 연결) 전용으로 남긴다(단, `ollama` 러너 코드는 로컬 테스트용으로 유지). ① 기본 순서: 분류·증류·관계·재증류·해설 `agy,claude`, 전수 검수 `claude,agy:gemini-4-neon-medium`, 표본 재검수 `agy:gemini-4-neon-medium,claude:opus,claude`, reflect `claude,agy:gemini-4-neon-medium` ② `claude:<모델>` 선택자를 추가해 `CLAUDE_MODEL`(기본 `sonnet`, `CLAUDE_TIMEOUT_MS` 360000)과 통합 파서(`parseProvider`)로 해석 ③ Claude 주간/5시간/세션 한도 문구 감지 및 stdout·stderr 병기 오류 보고 ④ `serve.log` copytruncate 로테이션(`LOG_MAX_BYTES` 5MB, `LOG_KEEP` 3)과 `doctor`의 전체 LLM 단계·미지원 프로바이더 점검, `ops` 수집 성공률(`raw` 포함)·`reduced` 대기 분리 진단 | Codex 한도 도달이 잦고 Claude Code의 주간/5시간 한도가 실패로 오판되어 대기열·`relate`가 실패 처리되었다. 구독 기반 두 축(`agy` + `claude`)으로 단순화해 운영 복잡도와 장애를 줄인다 |
 
 ## PKM 원칙 (D20)
 판단 기준은 "이 기능이 사람의 생각을 대신하는가, 통찰과 행동을 일으키는가"다.
@@ -57,10 +58,12 @@
 | 작업 | 1순위 | 대체 |
 |---|---|---|
 | 캡처·변환·검증·색인 | 스크립트 | — |
-| 임베딩 | 로컬 Ollama(bge-m3 등) | — |
-| 분류 | 로컬 LLM(PoC) | Antigravity(agy) |
-| reduce | Antigravity(agy) | Codex → Claude |
-| reflect / reweave | Claude(증분, reweave 1회 10개 상한) | 한도 풀릴 때까지 대기 |
+| 임베딩 | 로컬 Ollama(bge-m3) | — |
+| 분류 | Antigravity(agy, Gemini) | Claude Code(claude) |
+| reduce·관계·재증류·해설 | Antigravity(agy, Gemini) | Claude Code(claude) |
+| 전수 검수 | Claude Code(claude) | agy:gemini-4-neon-medium |
+| 표본 재검수 | agy:gemini-4-neon-medium | claude:opus → claude |
+| reflect / reweave | Claude Code(증분, reweave 1회 10개 상한) | agy:gemini-4-neon-medium |
 
 ## 흐름
 ```
@@ -68,7 +71,7 @@
                                    ▼
                          triage ─▶ reduce + 해설 ─▶ verify ─▶ git (하루 3회)
                                    ▼
-                         reflect/reweave(Claude) ─▶ verify ─▶ git (새벽 1회)
+                         reflect/reweave(Claude → agy) ─▶ verify ─▶ git (새벽 1회)
                                    ▼
                          relate(관계 제안) ─▶ 후보 ─▶ 사람 승인(웹 UI) ─▶ verify ─▶ git
                                    ▼
@@ -131,7 +134,7 @@ ops/image-map.json   이미지 대응표
 | PoC ① 플랫폼 충실도 | Threads ✅ 비로그인 실제 글 추출 확인(2026-10-02, 이전 이상 사례는 존재하지 않는 테스트 URL 때문). X·LinkedIn ❌ 로그인 상태 수집 미검증 — 맥미니에서 |
 | PoC ④ 로컬 임베딩 / ⑤ 로컬 분류 일치율 | ❌ 미검증(이 노트북에 Ollama 없음) |
 | PoC ⑥ Imgur OAuth | ✅ 맥미니에서 연결·업로드 확인(2026-10-02, 사용자 보고). Imgur가 WebP를 받지 않아 업로드만 PNG로 변환 |
-| Codex CLI | ❌ 미설치 기기에서 테스트 |
+| Codex CLI | ~~미설치 기기에서 테스트~~ → D29에서 제거 |
 | assets-YYYY 연 1GB 자동 분할 | 미구현(2차) |
 
 ## PDF 원칙 (참고: LLM Wiki for Scientists 1부 4장, 2026-09-29 반영)
@@ -148,4 +151,4 @@ ops/image-map.json   이미지 대응표
 | 스캔 PDF | `pdftotext:empty` 표시 → 2차: Gemini로 변환 |
 
 - ✅ 3일 운영 품질 대시보드: 수집 성공률·부분 저장률·플랫폼별 실패/보류·provider·검증 문제·자동 진단
-- ✅ 일일 상태 알림(2026-11-28부터 ntfy): 08:00 최근 3일 품질 요약 포함
+- ✅ 일일 상태 알림(Telegram Bot API): 08:00 최근 3일 품질 요약 포함

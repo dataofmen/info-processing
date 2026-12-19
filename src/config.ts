@@ -6,6 +6,7 @@ const p = (v: string | undefined, d: string) => path.resolve(root, v || d);
 const list = (v: string | undefined, d: string) => (v || d).split(',').map((s) => s.trim()).filter(Boolean);
 
 const stateDir = p(env.STATE_DIR, 'data');
+const defaultReduce = 'agy,claude';
 
 export const config = {
   root,
@@ -51,28 +52,36 @@ export const config = {
     remote: env.VAULT_REMOTE || '',
   },
   llm: {
-    triage: list(env.LLM_TRIAGE_ORDER, 'ollama,agy'),
-    reduce: list(env.LLM_REDUCE_ORDER, 'agy,codex,claude'),
-    reflect: list(env.LLM_REFLECT_ORDER, 'claude'),
+    triage: list(env.LLM_TRIAGE_ORDER, 'agy,claude'),
+    reduce: list(env.LLM_REDUCE_ORDER, defaultReduce),
+    reflect: list(env.LLM_REFLECT_ORDER, 'claude,agy:gemini-4-neon-medium'),
     /** 관계 제안. 따로 정하지 않으면 증류(reduce)와 같은 순서 */
-    relate: list(env.LLM_RELATE_ORDER || env.LLM_REDUCE_ORDER, 'agy,codex,claude'),
+    relate: list(env.LLM_RELATE_ORDER || env.LLM_REDUCE_ORDER, defaultReduce),
     /** 기존 노트 재증류. 따로 정하지 않으면 증류(reduce)와 같은 순서 */
-    redistill: list(env.LLM_REDISTILL_ORDER || env.LLM_REDUCE_ORDER, 'agy,codex,claude'),
+    redistill: list(env.LLM_REDISTILL_ORDER || env.LLM_REDUCE_ORDER, defaultReduce),
     /** 해설 노트(D26). 따로 정하지 않으면 증류(reduce)와 같은 순서 */
-    explain: list(env.LLM_EXPLAIN_ORDER || env.LLM_REDUCE_ORDER, 'agy,codex,claude'),
+    explain: list(env.LLM_EXPLAIN_ORDER || env.LLM_REDUCE_ORDER, defaultReduce),
     /** 노트 검수(D25). 증류한 모델과 다른 모델이 맡도록 순서를 따로 둔다 */
-    audit: list(env.LLM_AUDIT_ORDER, 'codex,agy:gemini-4-neon-medium,claude'),
+    audit: list(env.LLM_AUDIT_ORDER, 'agy:gemini-4-neon-medium,claude:opus,claude'),
     /** 증류 직후의 전수 검수(D25): 모든 노트의 제목·본문 문장을 원문과 대조한다 */
-    review: list(env.LLM_REVIEW_ORDER, 'claude,codex'),
+    review: list(env.LLM_REVIEW_ORDER, 'claude,agy:gemini-4-neon-medium'),
   },
   agy: {
     model: env.AGY_MODEL || 'gemini-4-hydrogen-low',
-    timeoutMs: Number(env.AGY_TIMEOUT_MS || 90000),
+    timeoutMs: Math.max(1000, Math.floor(Number(env.AGY_TIMEOUT_MS) || 90000)),
+  },
+  claude: {
+    model: env.CLAUDE_MODEL || 'sonnet',
+    timeoutMs: Math.max(1000, Math.floor(Number(env.CLAUDE_TIMEOUT_MS) || 360000)),
   },
   ollama: {
     url: env.OLLAMA_URL || 'http://127.0.0.1:11434',
     chatModel: env.OLLAMA_CHAT_MODEL || 'qwen3:14b',
     embedModel: env.OLLAMA_EMBED_MODEL || 'bge-m3',
+  },
+  log: {
+    maxBytes: Math.max(64 * 1024, Math.floor(Number(env.LOG_MAX_BYTES) || 5 * 1024 * 1024)),
+    keep: Math.max(1, Math.floor(Number(env.LOG_KEEP) || 3)),
   },
   limits: {
     reducePerRun: 15,

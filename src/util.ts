@@ -72,6 +72,22 @@ export function readJson<T>(p: string, fallback: T): T {
 
 export const writeJson = (p: string, v: unknown) => writeFile(p, JSON.stringify(v, null, 2) + '\n');
 
+/** launchd가 O_APPEND로 연 로그를 inode를 유지한 채 비운다(rename하면 계속 이전 파일에 쓴다). */
+export function rotateLog(filePath: string, opts: { maxBytes?: number; keep?: number } = {}): boolean {
+  const maxBytes = Number.isFinite(opts.maxBytes) && opts.maxBytes! > 0 ? Math.floor(opts.maxBytes!) : config.log.maxBytes;
+  const keep = Math.max(1, Math.floor(Number.isFinite(opts.keep) && opts.keep! >= 1 ? opts.keep! : config.log.keep));
+  if (!fs.existsSync(filePath)) return false;
+  if (fs.statSync(filePath).size < maxBytes) return false;
+  fs.rmSync(`${filePath}.${keep}`, { force: true });
+  for (let i = keep - 1; i >= 1; i--) {
+    const src = `${filePath}.${i}`;
+    if (fs.existsSync(src)) fs.renameSync(src, `${filePath}.${i + 1}`);
+  }
+  fs.copyFileSync(filePath, `${filePath}.1`);
+  fs.truncateSync(filePath, 0);
+  return true;
+}
+
 export type Doc = { data: Record<string, any>; body: string };
 
 export function parseDoc(text: string): Doc {

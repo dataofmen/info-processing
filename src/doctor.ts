@@ -15,6 +15,7 @@ import { checkTelegram } from './notify.ts';
 import { redistillStatus, redistillTargets } from './stages/redistill.ts';
 import { explainStatus, explainTargets } from './stages/explain.ts';
 import { effortsOff, readEfforts, vaultSyncAge } from './efforts.ts';
+import { parseProvider, type ProviderTool } from './llm/runners.ts';
 
 export type Level = 'ok' | 'warn' | 'fail';
 export type Check = { level: Level; name: string; detail: string; fix?: string };
@@ -100,13 +101,32 @@ function state(): Check[] {
 
 async function tools(): Promise<Check[]> {
   const out: Check[] = [];
-  const used = new Set([...config.llm.triage, ...config.llm.reduce, ...config.llm.reflect]);
-  for (const cli of ['agy', 'codex', 'claude']) {
-    if (!used.has(cli)) continue;
+  const usedTools = new Set<ProviderTool>();
+  const unsupported = new Map<string, Set<string>>();
+  for (const [stage, order] of Object.entries(config.llm)) {
+    for (const raw of order) {
+      const p = parseProvider(raw);
+      if (p) usedTools.add(p.tool);
+      else {
+        let stages = unsupported.get(raw);
+        if (!stages) unsupported.set(raw, (stages = new Set()));
+        stages.add(stage);
+      }
+    }
+  }
+  for (const cli of ['agy', 'claude'] as const) {
+    if (!usedTools.has(cli)) continue;
     out.push(has(cli) ? { level: 'ok', name: cli, detail: '설치됨 (로그인 상태는 실행해 봐야 안다)' } : { level: 'warn', name: cli, detail: '없음 — 다음 프로바이더로 넘어감', fix: `${cli} 설치 후 한 번 실행해 로그인` });
   }
+  if (unsupported.size) {
+    const detail = [...unsupported.entries()].map(([name, stages]) => `${name}(${[...stages].join(',')})`).join(', ');
+    out.push({ level: 'warn', name: 'LLM 설정', detail: `지원하지 않는 프로바이더 포함: ${detail}`, fix: '.env의 LLM_*_ORDER에서 제거 (사용 가능: agy, claude, ollama)' });
+  }
   for (const [stage, order] of Object.entries(config.llm)) {
-    const usable = order.filter((n) => n === 'ollama' || has(n));
+    const usable = order.filter((n) => {
+      const p = parseProvider(n);
+      return !!p && (p.tool === 'ollama' || has(p.tool));
+    });
     if (!usable.length) out.push({ level: 'fail', name: `LLM ${stage}`, detail: `쓸 수 있는 프로바이더 없음 (${order.join(',')})`, fix: `LLM_${stage.toUpperCase()}_ORDER 확인` });
   }
   try {
@@ -114,7 +134,7 @@ async function tools(): Promise<Check[]> {
     const names: string[] = r.ok ? ((await r.json()) as any).models.map((m: any) => m.name) : [];
     const present = (m: string) => names.some((n) => n === m || n === `${m}:latest`);
     out.push(present(config.ollama.embedModel) ? { level: 'ok', name: '임베딩 모델', detail: config.ollama.embedModel } : { level: 'warn', name: '임베딩 모델', detail: `${config.ollama.embedModel} 없음 — 전문 검색만`, fix: `ollama pull ${config.ollama.embedModel}` });
-    if (used.has('ollama')) out.push(present(config.ollama.chatModel) ? { level: 'ok', name: '로컬 분류 모델', detail: config.ollama.chatModel } : { level: 'warn', name: '로컬 분류 모델', detail: `${config.ollama.chatModel} 없음 — 다음 프로바이더로 넘어감`, fix: `ollama pull ${config.ollama.chatModel}` });
+    if (usedTools.has('ollama')) out.push(present(config.ollama.chatModel) ? { level: 'ok', name: '로컬 LLM 모델', detail: config.ollama.chatModel } : { level: 'warn', name: '로컬 LLM 모델', detail: `${config.ollama.chatModel} 없음 — 다음 프로바이더로 넘어감`, fix: `ollama pull ${config.ollama.chatModel}` });
   } catch {
     out.push({ level: 'warn', name: 'Ollama', detail: `${config.ollama.url} 응답 없음 — 임베딩 없이 전문 검색만`, fix: 'brew services start ollama' });
   }
