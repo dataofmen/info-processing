@@ -30,6 +30,7 @@ function stateEntries(): Record<string, string> {
     'relation-candidates': relationDir(),
     uploads: config.uploadsDir,
     'schedule.json': path.join(config.stateDir, 'schedule.json'),
+    'telegram-offset.json': path.join(config.stateDir, 'telegram-offset.json'),
     'redistill.json': path.join(config.stateDir, 'redistill.json'),
     'explain.json': path.join(config.stateDir, 'explain.json'),
   };

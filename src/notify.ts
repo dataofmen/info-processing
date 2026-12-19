@@ -22,7 +22,22 @@ const safeErr = (e: unknown, token: string) => {
 const httpAgent = new http.Agent({ autoSelectFamily: true, autoSelectFamilyAttemptTimeout: 2000 });
 const httpsAgent = new https.Agent({ autoSelectFamily: true, autoSelectFamilyAttemptTimeout: 2000 });
 
-function telegramPost(method: string, payload: Record<string, unknown>, timeoutMs: number): Promise<{ status: number; ok: boolean }> {
+export type TelegramCallResult<T = unknown> = {
+  status: number;
+  ok: boolean;
+  result?: T;
+  description?: string;
+  retryAfter?: number;
+};
+
+const FILE_PATH_RE = /^[A-Za-z0-9_./-]+$/;
+
+export function telegramCall<T = unknown>(
+  method: string,
+  payload: Record<string, unknown>,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<TelegramCallResult<T>> {
   const { apiUrl, botToken } = config.telegram;
   const u = new URL(`${apiUrl}/bot${encodeURIComponent(botToken)}/${method}`);
   const body = Buffer.from(JSON.stringify(payload), 'utf8');
@@ -35,24 +50,82 @@ function telegramPost(method: string, payload: Record<string, unknown>, timeoutM
         method: 'POST',
         headers: { 'content-type': 'application/json', 'content-length': body.length },
         agent: isHttps ? httpsAgent : httpAgent,
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
       },
       (res) => {
         const chunks: Buffer[] = [];
         res.on('data', (c) => chunks.push(c));
-        res.on('error', reject);
+        res.on('error', (e) => reject(new Error(safeErr(e, botToken))));
         res.on('end', () => {
           const status = res.statusCode ?? 0;
-          let parsed: { ok?: boolean } | null = null;
+          let parsed: { ok?: boolean; result?: T; description?: string; parameters?: { retry_after?: number } } | null = null;
           try {
             parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
           } catch {}
-          resolve({ status, ok: status >= 200 && status < 300 && parsed?.ok === true });
+          resolve({
+            status,
+            ok: status >= 200 && status < 300 && parsed?.ok === true,
+            result: parsed?.result,
+            description: parsed?.description ? safeErr(parsed.description, botToken) : undefined,
+            retryAfter: typeof parsed?.parameters?.retry_after === 'number' ? parsed.parameters.retry_after : undefined,
+          });
         });
       },
     );
-    req.on('error', reject);
+    req.on('error', (e) => reject(new Error(safeErr(e, botToken))));
     req.end(body);
+  });
+}
+
+export function telegramDownload(filePath: string, maxBytes: number, timeoutMs = 30_000): Promise<Buffer> {
+  if (!filePath || filePath.startsWith('/') || filePath.includes('..') || /[?#]/.test(filePath) || !FILE_PATH_RE.test(filePath)) {
+    return Promise.reject(new Error('잘못된 텔레그램 파일 경로'));
+  }
+  const { apiUrl, botToken } = config.telegram;
+  const u = new URL(`${apiUrl}/file/bot${encodeURIComponent(botToken)}/${filePath}`);
+  const isHttps = u.protocol === 'https:';
+  const mod = isHttps ? https : http;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(safeErr(err, botToken)));
+    };
+    const req = mod.request(
+      u,
+      {
+        method: 'GET',
+        agent: isHttps ? httpsAgent : httpAgent,
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        if (status < 200 || status >= 300) {
+          res.resume();
+          return fail(`텔레그램 파일 다운로드 실패(${status})`);
+        }
+        const chunks: Buffer[] = [];
+        let total = 0;
+        res.on('data', (c: Buffer) => {
+          total += c.length;
+          if (total > maxBytes) {
+            req.destroy();
+            res.destroy();
+            return fail(`파일 크기 제한 초과(${Math.round(maxBytes / (1024 * 1024))}MB)`);
+          }
+          chunks.push(c);
+        });
+        res.on('error', fail);
+        res.on('end', () => {
+          if (settled) return;
+          settled = true;
+          resolve(Buffer.concat(chunks));
+        });
+      },
+    );
+    req.on('error', fail);
+    req.end();
   });
 }
 
@@ -64,7 +137,7 @@ export async function checkTelegram(): Promise<{ ok: boolean; detail: string } |
   const { botToken, chatId } = config.telegram;
   if (!botToken || !chatId) return null;
   try {
-    const r = await telegramPost('getChat', { chat_id: chatId }, 8000);
+    const r = await telegramCall('getChat', { chat_id: chatId }, 8000);
     if (r.ok) return { ok: true, detail: '봇·채팅 인증됨' };
     if (r.status === 401) return { ok: false, detail: '토큰이 거절됨(401)' };
     if (r.status === 400 || r.status === 403) return { ok: false, detail: `채팅 확인 실패(${r.status})` };
@@ -83,7 +156,7 @@ export async function notify(text: string) {
   const clipped = text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT - 3)}...` : text;
   const payload = { chat_id: chatId, text: clipped, link_preview_options: { is_disabled: true } };
   try {
-    const r = await telegramPost('sendMessage', payload, 10000);
+    const r = await telegramCall('sendMessage', payload, 10000);
     if (!r.ok) log('telegram 전송 실패', r.status);
     record(r.ok, r.ok ? '전송됨' : `전송 실패(${r.status})`);
   } catch (e) {

@@ -33,8 +33,8 @@ function secrets(): Check[] {
   const out: Check[] = [];
   out.push(fs.existsSync(env) ? { level: 'ok', name: '.env', detail: '있음' } : { level: 'fail', name: '.env', detail: '없음', fix: 'cp .env.example .env 후 값 채우기' });
   const item = (name: string, set: boolean, level: Level, fix: string): Check => ({ level: set ? 'ok' : level, name, detail: set ? '설정됨' : '비어 있음', fix: set ? undefined : fix });
-  out.push(item('TELEGRAM_BOT_TOKEN', !!config.telegram.botToken, 'warn', '.env에 텔레그램 봇 토큰. 없으면 알림이 로그에만 남음'));
-  if (config.telegram.botToken || config.telegram.chatId) out.push(item('TELEGRAM_CHAT_ID', !!config.telegram.chatId, 'warn', '.env에 텔레그램 채팅 ID. 비어 있으면 알림이 로그에만 남음'));
+  out.push(item('TELEGRAM_BOT_TOKEN', !!config.telegram.botToken, 'warn', '.env에 텔레그램 봇 토큰. 없으면 알림이 로그에만 남고 텔레그램 수집이 꺼짐'));
+  if (config.telegram.botToken || config.telegram.chatId) out.push(item('TELEGRAM_CHAT_ID', !!config.telegram.chatId, 'warn', '.env에 텔레그램 채팅 ID. 비어 있으면 알림이 로그에만 남고 텔레그램 수집이 꺼짐'));
   out.push(item('MCP_TOKEN', !!config.mcpToken, 'warn', '웹 UI 운영 화면에서 새 토큰 생성. 없으면 MCP HTTP가 모든 요청을 거부(뮤즈 봇·원격 Claude Code 불가, stdio는 가능)'));
   if (config.mcpToken) {
     const days = config.mcpTokenSetAt ? (Date.now() - Date.parse(config.mcpTokenSetAt)) / 86400000 : NaN;
@@ -176,7 +176,13 @@ export async function doctor(): Promise<Check[]> {
 async function alerts(): Promise<Check[]> {
   const r = await checkTelegram();
   if (!r) return [];
-  return [{ level: r.ok ? 'ok' : 'warn', name: '텔레그램 알림', detail: r.detail, fix: r.ok ? undefined : '.env의 TELEGRAM_BOT_TOKEN·TELEGRAM_CHAT_ID를 확인하고 봇과 대화를 시작한 뒤 재시작. 그동안 상태는 웹 UI 운영 화면에서 본다' }];
+  const out: Check[] = [{ level: r.ok ? 'ok' : 'warn', name: '텔레그램 알림', detail: r.detail, fix: r.ok ? undefined : '.env의 TELEGRAM_BOT_TOKEN·TELEGRAM_CHAT_ID를 확인하고 봇과 대화를 시작한 뒤 재시작. 그동안 상태는 웹 UI 운영 화면에서 본다' }];
+  out.push(
+    config.telegram.inbound
+      ? { level: 'ok', name: '텔레그램 수집', detail: '활성 (허용 채팅 1개, getUpdates 롱폴링)' }
+      : { level: 'ok', name: '텔레그램 수집', detail: '꺼짐 (TELEGRAM_INBOUND=0, 알림 전용)' },
+  );
+  return out;
 }
 
 /** 옛 형식 노트 재증류의 진행과 멈춤 여부 */

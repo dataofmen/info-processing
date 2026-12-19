@@ -147,6 +147,14 @@ async function health() {
   );
 }
 
+function scheduleCaptureAfterEnqueue() {
+  let timer: NodeJS.Timeout | null = null;
+  Q.onEnqueue(() => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => capture(), 3000);
+  });
+}
+
 async function serve() {
   initKnowledge();
   await buildIndex().catch((e) => log('초기 색인 실패', e.message));
@@ -162,12 +170,9 @@ async function serve() {
     syncVault();
     setInterval(syncVault, 30 * 60_000).unref();
   }
-  // MCP·웹으로 새 항목이 들어오면 다음 tick(최대 60초)을 기다리지 않고 수집한다
-  let kick: NodeJS.Timeout | null = null;
-  Q.onEnqueue(() => {
-    if (kick) clearTimeout(kick);
-    kick = setTimeout(() => capture(), 3000);
-  });
+  scheduleCaptureAfterEnqueue();
+  const { startTelegramInbound } = await import('./telegram-inbound.ts');
+  startTelegramInbound();
 
   // 일정(맥미니 로컬 시각). 같은 날 같은 슬롯은 한 번만.
   const SLOTS: [string, string, () => Promise<unknown>][] = [
