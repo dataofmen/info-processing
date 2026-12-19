@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/skills/hotl-doc-review/bin/hotl-review.mjs\" hook-check",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}
