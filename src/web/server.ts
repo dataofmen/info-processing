@@ -9,6 +9,7 @@ import { config } from '../config.ts';
 import * as Q from '../queue.ts';
 import * as S from '../query.ts';
 import { ensureDir, log } from '../util.ts';
+import { parseCaptureText } from '../capture-input.ts';
 import { BlockedUrlError } from '../url-guard.ts';
 import { opsMetrics } from '../ops.ts';
 import * as C from '../conversation-knowledge.ts';
@@ -17,6 +18,7 @@ import { buildIndex } from '../indexer.ts';
 import { TOOL_NAMES } from '../mcp.ts';
 import { lastExposure } from '../exposure.ts';
 import { lastNotify } from '../notify.ts';
+import { lastInbound } from '../telegram-inbound.ts';
 import { redistillStatus, redistillTargets } from '../stages/redistill.ts';
 import { explainStatus, explainTargets } from '../stages/explain.ts';
 import { EFFORT_TOP, effortReport, lastVaultSync, vaultSyncAge, type EffortReport } from '../efforts.ts';
@@ -27,7 +29,6 @@ const enc = encodeURIComponent;
 
 const TYPE_LABEL: Record<string, string> = { topic: '주제', claim: '노트', explainer: '해설', source: '출처', raw: '원문' };
 const TIER_LABEL: Record<string, string> = { deep: '깊게', light: '가볍게', archive: '보관만' };
-const STATUS_LABEL: Record<string, string> = { queued: '대기', captured: '수집됨', triaged: '분류됨', reduced: '증류됨', done: '완료', failed: '실패', waiting: '보류' };
 
 const badge = (type: string) => `<span class="badge t-${esc(type)}">${esc(TYPE_LABEL[type] || type)}</span>`;
 const tierBadge = (t?: string) => (t ? `<span class="badge tier-${esc(t)}">${esc(TIER_LABEL[t] || t)}</span>` : '');
@@ -120,6 +121,7 @@ app.use('*', async (c, next) => {
   try {
     await next();
   } catch (e: any) {
+    if (c.req.path.startsWith('/api/')) return c.json({ ok: false, error: e.message }, 500, { 'cache-control': 'no-store' });
     return c.html(layout('오류', `<div class="empty"><h2>문제가 생겼습니다</h2><p>${esc(e.message)}</p></div>`), 500);
   }
 });
@@ -145,9 +147,12 @@ export function isSameOriginWrite(h: (name: string) => string | undefined): bool
 }
 
 app.use('*', async (c, next) => {
-  if (c.req.method === 'GET' || c.req.method === 'HEAD') return next();
-  if (!isSameOriginWrite((n) => c.req.header(n))) return c.text('forbidden: cross-site request', 403);
-  return next();
+  c.header('X-Frame-Options', 'DENY');
+  c.header('Content-Security-Policy', "frame-ancestors 'none'");
+  if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && !isSameOriginWrite((n) => c.req.header(n))) {
+    return c.text('forbidden: cross-site request', 403);
+  }
+  await next();
 });
 
 /**
@@ -196,7 +201,7 @@ ${topics.length ? `<ul class="list">${topics.map((t: any) => `<li class="row"><a
 <section><h2>최근 수집 <a class="more" href="/sources">전체</a></h2>
 <ul class="list">${recent.map((r: any) => itemRow(r)).join('') || '<p class="muted">아직 없습니다.</p>'}</ul>
 </section></div>
-<p class="foot muted">색인 ${date(st.built)} ${esc(String(st.built || '').slice(11, 16))} · 대기열 ${Object.entries(q).map(([k, v]) => `${STATUS_LABEL[k] || k} ${v}`).join(' · ') || '비어 있음'}</p>`;
+<p class="foot muted">색인 ${date(st.built)} ${esc(String(st.built || '').slice(11, 16))} · 대기열 ${Object.entries(q).map(([k, v]) => `${Q.statusLabel(k)} ${v}`).join(' · ') || '비어 있음'}</p>`;
   return c.html(layout('홈', body, { active: '/' }));
 });
 
@@ -204,7 +209,7 @@ const done = (c: any, msg: string, sub: string, status = 200) =>
   c.html(layout('수집', `<div class="empty"><h2>${esc(msg)}</h2><p class="muted">${esc(sub)}</p><p><a href="/">← 홈</a> · <a href="/ops">운영 화면</a></p></div>`), status);
 
 const resultMessage = (r: Q.EnqueueResult) =>
-  r.duplicate ? (r.promoted ? '이미 있음 → 깊게로 올렸습니다' : `이미 저장됨 (${STATUS_LABEL[r.item.status]})`) : '대기열에 넣었습니다. 파이프라인이 곧 처리합니다.';
+  r.duplicate ? (r.promoted ? '이미 있음 → 깊게로 올렸습니다' : `이미 저장됨 (${Q.statusLabel(r.item.status)})`) : '대기열에 넣었습니다. 파이프라인이 곧 처리합니다.';
 
 app.post('/capture', async (c) => {
   const f = await c.req.parseBody();
@@ -217,7 +222,80 @@ app.post('/capture', async (c) => {
   }
 });
 
-/** 파일 수집: PDF, Web Clipper로 "파일로 저장"한 .md, .html (텔레그램 봇 파일 수집을 대신한다) */
+app.get('/quick', (c) => {
+  const url = (c.req.query('url') || '').trim();
+  const memo = (c.req.query('memo') || '').trim();
+  const deep = c.req.query('deep') === '1' || c.req.query('deep') === 'true';
+  const body = `<h1 class="h">빠른 수집</h1>
+<form class="capture" method="post" action="/capture">
+  <input name="url" type="url" value="${esc(url)}" placeholder="https://..." required${url ? '' : ' autofocus'}>
+  <input name="memo" value="${esc(memo)}" placeholder="메모(선택)">
+  <label><input type="checkbox" name="deep"${deep ? ' checked' : ''}> 깊게</label>
+  <button${url ? ' autofocus' : ''}>수집</button>
+</form>
+<p class="muted">이 페이지는 GET으로 자동 수집하지 않습니다. 수집 버튼을 누르거나 Enter를 누르면 대기열에 추가됩니다.</p>
+<p class="foot"><a href="/">← 홈</a> · <a href="/ops">운영 화면</a></p>`;
+  return c.html(layout('빠른 수집', body));
+});
+
+function parseBool(v: unknown): boolean {
+  if (v === true || v === 1) return true;
+  if (typeof v === 'string') return /^(?:true|1|yes|on)$/i.test(v.trim());
+  return false;
+}
+
+const CAPTURE_API_MAX = 64 * 1024;
+const captureApiLimit = bodyLimit({
+  maxSize: CAPTURE_API_MAX,
+  onError: (c) => c.json({ ok: false, error: '요청 본문이 너무 큽니다(최대 64KB)' }, 413, { 'cache-control': 'no-store' }),
+});
+
+app.post('/api/capture', captureApiLimit, async (c) => {
+  if (!/^application\/json\b/i.test(c.req.header('content-type') || '')) {
+    return c.json({ ok: false, error: 'application/json 요청만 받습니다' }, 415, { 'cache-control': 'no-store' });
+  }
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return c.json({ ok: false, error: 'JSON 본문이 필요합니다' }, 400, { 'cache-control': 'no-store' });
+  }
+  const rawUrl = typeof (body as any).url === 'string' ? (body as any).url.trim() : '';
+  const rawText = typeof (body as any).text === 'string' ? (body as any).text.trim() : '';
+  const bodyMemo = typeof (body as any).memo === 'string' ? (body as any).memo.trim() : '';
+  let targetUrl = '';
+  let memo = bodyMemo || undefined;
+  let forceDeep = parseBool((body as any).deep);
+  if (rawUrl) {
+    if (/\s/.test(rawUrl)) {
+      const parsed = parseCaptureText(rawUrl);
+      targetUrl = parsed.urls[0] || rawUrl;
+      if (!memo && parsed.memo) memo = parsed.memo;
+      if (parsed.deep) forceDeep = true;
+    } else {
+      targetUrl = rawUrl;
+    }
+  } else if (rawText) {
+    const parsed = parseCaptureText(rawText);
+    targetUrl = parsed.urls[0] || '';
+    if (!memo && parsed.memo) memo = parsed.memo;
+    if (parsed.deep) forceDeep = true;
+  }
+  if (!targetUrl) return c.json({ ok: false, error: 'url이 필요합니다' }, 400, { 'cache-control': 'no-store' });
+  try {
+    const r = Q.enqueue({ url: targetUrl, memo, forceDeep, origin: 'web' });
+    return c.json(
+      { ok: true, id: r.item.id, url: r.item.url, status: r.item.status, duplicate: r.duplicate, promoted: !!r.promoted, message: resultMessage(r) },
+      200,
+      { 'cache-control': 'no-store' },
+    );
+  } catch (e: any) {
+    if (e instanceof BlockedUrlError) {
+      return c.json({ ok: false, error: e.message }, 400, { 'cache-control': 'no-store' });
+    }
+    throw e;
+  }
+});
+
+/** 파일 수집: PDF, Web Clipper로 "파일로 저장"한 .md, .html */
 const UPLOAD_MAX = 50 * 1024 * 1024;
 // 본문을 다 읽기 전에 실제 바이트 수로 끊는다(Content-Length를 믿지 않는다). 폼 필드·경계 몫으로 여유를 둔다
 const uploadLimit = bodyLimit({ maxSize: UPLOAD_MAX + 1024 * 1024, onError: (c) => done(c, '50MB를 넘는 파일은 받지 않습니다', 'PDF라면 URL로 수집해 주세요', 413) });
@@ -499,8 +577,8 @@ app.get('/ops', async (c) => {
     .map((g) => {
       const rows = items.filter((i) => i.status === g).slice(0, 50);
       if (!rows.length) return '';
-      return `<section><h2>${STATUS_LABEL[g]} <small>${counts[g]}</small></h2><ul class="list">${rows
-        .map((i) => `<li class="row"><div class="rt"><span class="badge st-${g}">${STATUS_LABEL[g]}</span>${tierBadge(i.tier)} <span class="ttl">${esc(i.title || i.url)}</span></div>
+      return `<section><h2>${Q.statusLabel(g)} <small>${counts[g]}</small></h2><ul class="list">${rows
+        .map((i) => `<li class="row"><div class="rt"><span class="badge st-${g}">${Q.statusLabel(g)}</span>${tierBadge(i.tier)} <span class="ttl">${esc(i.title || i.url)}</span></div>
 <div class="rm">${esc(i.platform)} · ${esc(i.origin)} · ${date(i.created_at)} ${esc(i.created_at.slice(11, 16))}${i.error ? ` · <span class="warn">${esc(i.error.slice(0, 160))}</span>` : ''}</div>
 <div class="rm"><a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.url.slice(0, 80))}</a></div></li>`)
         .join('')}</ul></section>`;
@@ -520,6 +598,18 @@ app.get('/ops', async (c) => {
   const tokenDays = Math.floor((Date.now() - Date.parse(config.mcpTokenSetAt)) / 86400000);
   const tokenAge = Number.isNaN(tokenDays) ? '생성일 기록 없음' : `${tokenDays}일 전 생성`;
   const claudeCmd = `claude mcp add --transport http knowledge ${mcpPublic} --header "Authorization: Bearer <MCP_TOKEN>"`;
+  const webBase = config.webUrl || `http://${config.host}:${config.webPort}`;
+  const tgConfigured = !!(config.telegram.botToken && config.telegram.chatId);
+  const tgInboundHtml = !tgConfigured
+    ? esc('미설정 (토큰·채팅 ID 비어 있음)')
+    : !config.telegram.inbound
+      ? esc('꺼짐 (TELEGRAM_INBOUND=0, 알림 전용)')
+      : lastInbound
+        ? `${esc('활성')} · ${lastInbound.ok ? esc(lastInbound.detail) : `<span class="warn">${esc(lastInbound.detail)}</span>`} <small class="muted">(${esc(lastInbound.at.slice(11, 16))} UTC)</small>`
+        : esc('활성 (허용 채팅 1개, getUpdates 롱폴링)');
+  const shortcutCurl = `curl -X POST ${webBase}/api/capture -H "Content-Type: application/json" -d '{"url":"https://example.com","memo":"","deep":false}'`;
+  const bookmarklet = `javascript:(()=>{const u=location.href;window.open(${JSON.stringify(`${webBase}/quick?url=`)}+encodeURIComponent(u),'_blank','noopener');})();`;
+  const quickCapturePanel = `<section class="mcp-panel"><h2>빠른 수집 (텔레그램 · 단축어 · 북마클릿)</h2><div class="mcp-grid"><div><b>텔레그램 수신</b><span>${tgInboundHtml}</span></div><div><b>텔레그램 사용법</b><span>URL · <code>!</code>(깊게) · 메모 · PDF/<code>.md</code>/<code>.html</code>(20MB 이하) · <code>/status</code></span></div><div><b>단축어 API</b><code>POST ${esc(webBase)}/api/capture</code></div></div><h3>iOS 단축어 / Raycast (tailnet 전용)</h3><p class="muted">공유 시트 URL(또는 <code>text</code>)을 JSON으로 보냅니다. AI를 거치지 않고 바로 대기열에 넣습니다.</p><pre class="cmd"><code>${esc(shortcutCurl)}</code></pre><h3>브라우저 북마클릿 (<code>/quick</code>)</h3><p class="muted">아래 코드를 복사해 브라우저 북마크 주소로 저장하면, 어느 페이지에서든 <code>/quick</code> 확인 폼이 열립니다.</p><pre class="cmd"><code>${esc(bookmarklet)}</code></pre></section>`;
   const suggestions = m.suggestions.map((x) => `<li>${esc(x)}</li>`).join('');
   // 재증류(D24·D25): 알림이 가지 않아도 진행·증거·멈춤을 여기서 볼 수 있어야 한다
   const left = redistillTargets();
@@ -564,13 +654,14 @@ ${exRows ? `<h3>최근 실행의 증거</h3><div class="tablewrap"><table class=
 <section><h2>자동 진단</h2><ul class="diagnosis">${suggestions}</ul><p class="muted">증류 provider · ${providerRows}</p></section></div>
 ${redistill}
 ${explainPanel}
+${quickCapturePanel}
 <section class="mcp-panel"><h2>MCP 연결</h2><div class="mcp-grid"><div><b>상태</b><span>서비스 실행 중 · ${esc(mcpAuth)}</span></div><div><b>Tailnet 주소</b><code>${esc(mcpPublic)}</code></div><div><b>로컬 주소</b><code>http://127.0.0.1:${config.mcpPort}/mcp</code></div><div><b>도구</b><span>${mcpTools.map(esc).join(' · ')}</span></div><div><b>인터넷 공개</b><span>${exposure}</span></div><div><b>대화 지식 후보</b><span><a href="/ops/candidates">검토 대기 ${pendingCandidates}건 →</a> (승인은 여기서만)</span></div><div><b>관계 후보</b><span><a href="/ops/relations">검토 대기 ${pendingRelations}건 →</a> (MCP에는 없음)</span></div></div><div class="tokenbox"><div><b>MCP_TOKEN</b><span>${config.mcpToken ? `설정됨 · ${esc(tokenAge)}` : '설정 안 됨'}</span></div><button type="button" class="ghost" id="rotate-mcp-token">새 토큰 생성·복사</button></div><div id="new-token-box" class="new-token" hidden><b>새 토큰</b><code id="new-token-value" style="user-select:all;cursor:pointer" title="눌러서 복사"></code><span id="new-token-note"></span></div><h3>Claude Code 등록</h3><pre class="cmd"><code>${esc(claudeCmd)}</code></pre><h3>뮤즈 봇 등록</h3><p class="muted">뮤즈 봇(tailnet 안의 MCP 클라이언트)에 아래 <code>tailscale serve</code> 주소와 헤더 키 <code>Authorization</code>, 값 <code>Bearer &lt;MCP_TOKEN&gt;</code>을 넣습니다(tailnet 전용, Tailscale Funnel은 쓰지 않습니다). 주소 끝에 토큰을 붙이는 방식은 ${config.mcpPathToken ? '<b>켜져 있습니다</b>(MCP_PATH_TOKEN=1). 쓰지 않으면 끄세요' : '꺼져 있습니다(헤더를 못 보내는 클라이언트만 .env에 MCP_PATH_TOKEN=1)'}.</p><pre class="cmd"><code>${esc(mcpPublic)}</code></pre><p class="muted">토큰은 3~6개월마다, 또는 유출이 의심되면 바로 새로 만드세요. 새로 만들면 기존 연결은 즉시 끊기므로 뮤즈 봇·Claude Code에 새 값을 넣습니다.</p><p class="muted">저장된 기존 토큰은 다시 표시하지 않습니다. 새 토큰은 이 브라우저에서 직접 생성한 뒤 서버에 저장하며, 생성 순간 자동으로 클립보드에 복사됩니다.</p></section><script>
 (()=>{const btn=document.getElementById('rotate-mcp-token'),box=document.getElementById('new-token-box'),val=document.getElementById('new-token-value');
 const make=()=>{const a=new Uint8Array(24);crypto.getRandomValues(a);return Array.from(a,b=>b.toString(16).padStart(2,'0')).join('')};
 const note=document.getElementById('new-token-note');const copy=async t=>{try{await navigator.clipboard.writeText(t);return true}catch(e){return false}};if(btn)btn.onclick=async()=>{if(!confirm('새 토큰을 만들면 기존 MCP_TOKEN은 즉시 사용할 수 없게 됩니다. 계속할까요?'))return;const token=make();btn.disabled=true;btn.textContent='적용 중…';let r;try{r=await fetch('/ops/mcp-token/set',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token}),cache:'no-store'})}catch(e){btn.textContent='적용 실패(연결 오류)';btn.disabled=false;return}if(!r.ok){btn.textContent='적용 실패('+r.status+')';btn.disabled=false;return}/* 서버 저장이 끝났으면 복사 성공 여부와 무관하게 먼저 보여 준다. Safari는 await 뒤의 자동 복사를 막는다 */val.textContent=token;box.hidden=false;btn.textContent='새 토큰 다시 생성·복사';btn.disabled=false;note.textContent=(await copy(token))?'클립보드에 복사됨 · 기존 토큰은 즉시 무효화됨':'자동 복사가 막혔습니다. 토큰을 눌러 복사하세요 · 기존 토큰은 즉시 무효화됨'};if(val)val.onclick=async()=>{if(await copy(val.textContent))note.textContent='클립보드에 복사됨 · 기존 토큰은 즉시 무효화됨';else{const g=document.createRange();g.selectNodeContents(val);const sel=getSelection();sel.removeAllRanges();sel.addRange(g);note.textContent='선택됨 · ⌘C(아이폰은 길게 눌러 복사)'}};
 })();</script>
 <h2 style="margin-top:26px">현재 처리 상태</h2>
-<section class="stats">${Object.entries(counts).map(([k, v]) => `<div><b>${v}</b><span>${STATUS_LABEL[k] || k}</span></div>`).join('')}</section>
+<section class="stats">${Object.entries(counts).map(([k, v]) => `<div><b>${v}</b><span>${Q.statusLabel(k)}</span></div>`).join('')}</section>
 <p class="muted">색인 갱신 ${esc(st.built || '-')} · 운영 지표 ${esc(m.generated_at)} · 완료 항목은 아래 목록에 나오지 않습니다.</p>${sec || '<p class="muted">처리할 항목이 없습니다.</p>'}`;
   return c.html(layout('운영', body, { active: '/ops' }));
 });
