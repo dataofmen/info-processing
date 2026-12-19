@@ -65,6 +65,8 @@ function stripBadLinks(text: string, valid: Set<string>) {
   return text.replace(/\[\[([^\]|#]+)(?:\|([^\]]*))?\]\]/g, (all, n, alias) => (valid.has(n.trim()) ? all : alias || n));
 }
 
+const REFLECT_MIN_TIMEOUT_MS = 6 * 60 * 1000;
+
 export async function runReflect() {
   const allNotes = load('notes').filter((n) => !n.rel.startsWith('notes/sources/') && !n.rel.startsWith('notes/explainers/'));
   const sources = load('notes/sources');
@@ -84,10 +86,10 @@ export async function runReflect() {
       if (!Array.isArray(v.topics)) throw new Error('topics 누락');
       v.related = Array.isArray(v.related) ? v.related : [];
       return v;
-    });
+    }, { minTimeoutMs: REFLECT_MIN_TIMEOUT_MS });
   } catch (e) {
     if (e instanceof LimitError) {
-      log('reflect: Claude 한도 — 다음 실행으로 미룸');
+      log('reflect: 모든 프로바이더 한도 — 다음 실행으로 미룸');
       return 0;
     }
     throw e;
