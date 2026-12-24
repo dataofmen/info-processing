@@ -18,12 +18,27 @@ const location = (id:string) => {
  return path.join(directory(),id+'.json');
 };
 const digest = (s:string) => createHash('sha256').update(s.normalize('NFC').replace(/\s+/g,' ').trim().toLowerCase()).digest('hex');
+const isCandidate = (x: unknown): x is Candidate =>
+  !!x &&
+  typeof x === 'object' &&
+  !Array.isArray(x) &&
+  typeof (x as Candidate).id === 'string' &&
+  typeof (x as Candidate).kind === 'string' &&
+  typeof (x as Candidate).project === 'string' &&
+  typeof (x as Candidate).title === 'string' &&
+  typeof (x as Candidate).content === 'string' &&
+  typeof (x as Candidate).status === 'string' &&
+  typeof (x as Candidate).created_at === 'string' &&
+  Array.isArray((x as Candidate).evidence);
 const all = ():Candidate[] => {
  ensureDir(directory());
- return fs.readdirSync(directory()).filter(x=>/^conv-[a-f0-9-]{36}\.json$/.test(x)).map(x=>readJson<Candidate|null>(path.join(directory(),x),null)).filter((x):x is Candidate=>!!x);
+ return fs.readdirSync(directory()).filter(x=>/^conv-[a-f0-9-]{36}\.json$/.test(x)).map(x=>readJson<unknown>(path.join(directory(),x),null)).filter(isCandidate);
 };
 export const listCandidates = (status?:string) => all().filter(x=>!status||x.status===status).map(x=>({ ...x,content:x.content.slice(0,2000) }));
-export const getCandidate = (id:string) => readJson<Candidate|null>(location(id),null);
+export const getCandidate = (id:string): Candidate | null => {
+ const c = readJson<unknown>(location(id),null);
+ return isCandidate(c) ? c : null;
+};
 export async function propose(input:{kind:Kind;project:string;title:string;content:string;evidence?:string[];conversation_ref?:string}){
  const title=input.title.trim(),content=input.content.trim(),project=input.project.trim();
  if(title.length<5 || content.length<15 || !project) throw new Error('제목(5자), 본문(15자), 프로젝트 필수');
@@ -48,7 +63,8 @@ export function review(id:string,decision:'approve'|'reject') {
  if(decision==='reject') {c.status='rejected';c.reviewed_at=now();writeJson(location(id),c);return {id,status:c.status};}
  const dir=path.join(config.knowledgeDir,'notes','conversations');
  ensureDir(dir);
- const filename=slugify(c.title,90)+'-'+c.id.slice(-8)+'.md';
+ const base=slugify(c.title,90)||'note';
+ const filename=base+'-'+c.id.slice(-8)+'.md';
  const target=path.join(dir,filename);
  if(fs.existsSync(target)) throw new Error('경로 중복');
  const body=['# '+c.title,'','## 지식',c.content,'','## 근거',...(c.evidence.length?c.evidence.map(e=>'- '+e):['- 직접 제공된 외부 근거 없음; 대화 중 정리된 판단/경험']),'','## 추적','- 후보 ID: '+c.id,'- 프로젝트: '+c.project,'- 원 대화 참조: '+(c.conversation_ref||'미제공')].join('\n');

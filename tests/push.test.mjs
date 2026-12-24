@@ -4,6 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { isolateTestGit } from './helpers/git-env.mjs';
+
+isolateTestGit();
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'push-test-'));
 process.env.KNOWLEDGE_DIR = path.join(root, 'knowledge');

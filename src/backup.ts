@@ -153,16 +153,26 @@ export function restore(file: string, opts: { force?: boolean } = {}) {
   const done: string[] = [];
   const skipped: string[] = [];
   try {
-    run('tar', ['-xzf', path.resolve(file), '-C', tmp]);
+    const resolved = path.resolve(file);
+    const listing = run('tar', ['-tzf', resolved]);
+    for (const rawEntry of listing.split('\n')) {
+      const entry = rawEntry.replace(/\r$/, '');
+      if (!entry) continue;
+      if (entry.startsWith('/') || entry.startsWith('\\') || entry.split(/[\\/]/).includes('..')) {
+        throw new Error('안전하지 않은 백업 경로가 포함되어 있습니다');
+      }
+    }
+    run('tar', ['-xzf', resolved, '-C', tmp]);
     const manifest = readJson<Manifest | null>(path.join(tmp, 'manifest.json'), null);
-    if (!manifest || manifest.format !== FORMAT) throw new Error('info-processing 백업 파일이 아닙니다(manifest 없음 또는 형식 다름)');
+    if (!manifest || manifest.format !== FORMAT || !Array.isArray(manifest.state)) throw new Error('info-processing 백업 파일이 아닙니다(manifest 없음 또는 형식 다름)');
 
     // 덮어쓰기 전에 전부 확인한다. 일부만 풀린 상태를 남기지 않는다.
     const entries = stateEntries();
-    const conflicts = manifest.state.filter((n) => n !== 'uploads' && fs.existsSync(entries[n]) && (n.endsWith('.json') || !isEmptyDir(entries[n])));
+    const conflicts = manifest.state.filter((n) => Object.hasOwn(entries, n) && n !== 'uploads' && fs.existsSync(entries[n]) && (n.endsWith('.json') || !isEmptyDir(entries[n])));
     if (conflicts.length && !opts.force) throw new Error(`이미 상태가 있습니다: ${conflicts.join(', ')}. 이 기기의 상태를 버리려면 --force`);
 
     for (const name of manifest.state) {
+      if (!Object.hasOwn(entries, name)) continue;
       const src = path.join(tmp, 'state', name);
       const dest = entries[name];
       if (!dest || !fs.existsSync(src)) continue;

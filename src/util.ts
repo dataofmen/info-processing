@@ -57,9 +57,14 @@ export function ensureDir(p: string) {
 
 export function writeFile(p: string, content: string) {
   ensureDir(path.dirname(p));
-  const tmp = `${p}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, content);
-  fs.renameSync(tmp, p);
+  const tmp = `${p}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmp, content);
+    fs.renameSync(tmp, p);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
 }
 
 export function readJson<T>(p: string, fallback: T): T {
@@ -143,8 +148,10 @@ export function lockHeld(lock: string, pid: number): boolean {
   return !(started && started > fs.statSync(lock).mtimeMs + 1000);
 }
 
-/** 파이프라인 전역 잠금. 한 번에 하나만 쓴다. */
-export async function withLock<T>(name: string, fn: () => Promise<T>): Promise<T | undefined> {
+export type LockResult<T> = { ran: true; value: T } | { ran: false };
+
+/** 파이프라인 전역 잠금. 잠금이 이미 잡혀 있으면 `{ ran: false }`를 돌려준다. */
+export async function withLockStatus<T>(name: string, fn: () => Promise<T>): Promise<LockResult<T>> {
   const lock = path.join(config.stateDir, `${name}.lock`);
   ensureDir(path.dirname(lock));
   try {
@@ -153,16 +160,22 @@ export async function withLock<T>(name: string, fn: () => Promise<T>): Promise<T
     const pid = Number(fs.readFileSync(lock, 'utf8'));
     if (lockHeld(lock, pid)) {
       log(`잠금 사용 중(${name}, pid ${pid}) — 건너뜀`);
-      return undefined;
+      return { ran: false };
     }
     log(`남은 잠금 정리(${name}, pid ${pid})`);
     fs.writeFileSync(lock, String(process.pid));
   }
   try {
-    return await fn();
+    return { ran: true, value: await fn() };
   } finally {
     fs.rmSync(lock, { force: true });
   }
+}
+
+/** 파이프라인 전역 잠금. 한 번에 하나만 쓴다. */
+export async function withLock<T>(name: string, fn: () => Promise<T>): Promise<T | undefined> {
+  const r = await withLockStatus(name, fn);
+  return r.ran ? r.value : undefined;
 }
 
 // ---------- git ----------
@@ -178,10 +191,24 @@ export function pushEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEn
   return { ...base, T3_ALLOW_PUSH: '1' };
 }
 
-/** push 실패 이유: git/훅이 stderr에 남긴 첫 줄. 없으면 에러 메시지 첫 줄. */
-export function pushFailureReason(e: { message?: string; stderr?: unknown }): string {
+/** git/훅 실패 이유: stderr의 첫 비어 있지 않은 줄. 없으면 에러 메시지 첫 줄. */
+export function gitFailureReason(e: { message?: string; stderr?: unknown }): string {
   const line = String(e.stderr ?? '').split('\n').map((l) => l.trim()).find(Boolean);
   return line || e.message?.split('\n')[0] || '알 수 없는 오류';
+}
+
+export const pushFailureReason = gitFailureReason;
+
+/** 지정 경로를 디스크 파일은 유지한 채 git 색인(staged)에서만 내린다. */
+export function gitUnstage(dir: string, paths: string[]): void {
+  if (!paths.length) return;
+  try {
+    git(dir, ['reset', '-q', 'HEAD', '--', ...paths]);
+  } catch {
+    try {
+      git(dir, ['rm', '-q', '-r', '--cached', '--ignore-unmatch', '--', ...paths]);
+    } catch {}
+  }
 }
 
 export type RepoInfo = { dir: string; git: boolean; head?: string; branch?: string; remote?: string; ahead?: number; dirty: number };
@@ -236,17 +263,24 @@ const KEEP_CONVERSATIONS = `:(exclude)${CONVERSATIONS}`;
 
 /** verify 실패 시 마지막 commit으로 되돌림 */
 export function gitRevert(dir: string, paths = ['notes', 'topics']) {
+  const needsKeep = (p: string) => p === '.' || p === 'notes' || p.startsWith('notes/');
   // 아직 커밋된 파일이 없는 경로는 checkout이 실패하므로 경로마다 따로 되돌린다
   for (const p of paths) {
+    const extra = needsKeep(p) ? [KEEP_CONVERSATIONS] : [];
     // 커밋이 실패하면 새 파일이 색인(staged)에만 남는다. checkout은 그것을 지우지 않으므로 먼저 색인에서 내린다
     try {
-      git(dir, ['reset', '-q', 'HEAD', '--', p, KEEP_CONVERSATIONS]);
-    } catch {}
+      git(dir, ['reset', '-q', 'HEAD', '--', p, ...extra]);
+    } catch {
+      try {
+        git(dir, ['rm', '-q', '-r', '--cached', '--ignore-unmatch', '--', p, ...extra]);
+      } catch {}
+    }
     try {
-      git(dir, ['checkout', '-q', 'HEAD', '--', p, KEEP_CONVERSATIONS]);
+      git(dir, ['checkout', '-q', 'HEAD', '--', p, ...extra]);
     } catch {}
   }
-  git(dir, ['clean', '-q', '-fd', '--', ...paths, KEEP_CONVERSATIONS]);
+  const cleanExtra = paths.some(needsKeep) ? [KEEP_CONVERSATIONS] : [];
+  git(dir, ['clean', '-q', '-fd', '--', ...paths, ...cleanExtra]);
 }
 
 /**

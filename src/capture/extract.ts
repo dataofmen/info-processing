@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,7 +46,7 @@ function pdftotextVersion() {
 }
 
 export function fromPdf(buf: Buffer, fallbackTitle: string): Extracted {
-  const tmp = path.join(os.tmpdir(), `ip-${process.pid}-${Date.now()}.pdf`);
+  const tmp = path.join(os.tmpdir(), `ip-${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.pdf`);
   fs.writeFileSync(tmp, buf);
   let text = '';
   let title = fallbackTitle;
@@ -55,8 +56,10 @@ export function fromPdf(buf: Buffer, fallbackTitle: string): Extracted {
     const info = execFileSync('pdfinfo', [tmp], { encoding: 'utf8' });
     const t = info.match(/^Title:[ \t]+(\S.*)$/m)?.[1]?.trim();
     if (t) title = t;
-  } catch {}
-  fs.rmSync(tmp, { force: true });
+  } catch {
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
   if (title === fallbackTitle || /^\d{4}\.\d{4,5}$/.test(title)) {
     const first = text.split('\n').map((l) => l.trim()).find((l) => l.length > 8 && l.length < 160 && !/arXiv|^\d+$|permission|copyright|licen[sc]e|attribution|proceedings|conference/i.test(l));
     if (first) title = first.slice(0, 120);
@@ -75,19 +78,33 @@ export function fromPdf(buf: Buffer, fallbackTitle: string): Extracted {
   };
 }
 
+function safeHttpSource(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const trimmed = v.trim();
+  if (!trimmed) return undefined;
+  try {
+    const u = new URL(trimmed);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? trimmed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Web Clipper로 저장한 .md 파일(수동 경로) */
 export function fromClipperMd(text: string): Extracted & { source?: string } {
   const { data, body } = parseDoc(text);
-  const author = Array.isArray(data.author) ? data.author.join(', ') : data.author;
+  const rawAuthor = Array.isArray(data.author) ? data.author.map(String).join(', ') : data.author != null ? String(data.author) : undefined;
+  const title = (data.title != null ? String(data.title).trim() : '') || body.match(/^#\s+(.+)$/m)?.[1]?.trim() || 'untitled';
+  const description = data.description != null ? String(data.description) : undefined;
   return {
-    title: data.title || body.match(/^#\s+(.+)$/m)?.[1] || 'untitled',
-    author: author?.replace(/\[\[|\]\]/g, ''),
+    title,
+    author: rawAuthor?.replace(/\[\[|\]\]/g, ''),
     published: data.published ? String(data.published) : undefined,
-    description: data.description,
+    description,
     markdown: body.trim(),
     wordCount: body.split(/\s+/).length,
     extractor: 'obsidian-web-clipper',
-    source: data.source,
+    source: safeHttpSource(data.source),
   };
 }
 

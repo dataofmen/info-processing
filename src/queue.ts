@@ -39,19 +39,37 @@ export type Item = {
   updated_at: string;
 };
 
-const file = (id: string) => path.join(config.queueDir, `${id}.json`);
+const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+const isSafeId = (id: string) => SAFE_ID_RE.test(id);
+const isItem = (x: unknown): x is Item =>
+  !!x &&
+  typeof x === 'object' &&
+  !Array.isArray(x) &&
+  typeof (x as Item).id === 'string' &&
+  typeof (x as Item).url === 'string' &&
+  typeof (x as Item).status === 'string' &&
+  typeof (x as Item).created_at === 'string';
+
+const file = (id: string) => {
+  if (!isSafeId(id)) throw new Error('잘못된 대기열 ID');
+  return path.join(config.queueDir, `${id}.json`);
+};
 
 export function all(): Item[] {
   ensureDir(config.queueDir);
   return fs
     .readdirSync(config.queueDir)
     .filter((f) => f.endsWith('.json'))
-    .map((f) => readJson<Item | null>(path.join(config.queueDir, f), null))
-    .filter((x): x is Item => !!x)
+    .map((f) => readJson<unknown>(path.join(config.queueDir, f), null))
+    .filter(isItem)
     .sort((a, b) => a.created_at.localeCompare(b.created_at));
 }
 
-export const get = (id: string) => readJson<Item | null>(file(id), null);
+export const get = (id: string): Item | null => {
+  if (!isSafeId(id)) return null;
+  const it = readJson<unknown>(file(id), null);
+  return isItem(it) ? it : null;
+};
 
 export function save(item: Item) {
   item.updated_at = now();
@@ -80,10 +98,19 @@ export function enqueue(input: { url?: string; file?: string; name?: string; mem
   const key = input.url ? normalizeUrl(input.url) : `${prefix}${input.name || path.basename(input.file!)}`;
   const existing = all().find((i) => (prefix ? i.url.startsWith(prefix) : i.url === key));
   if (existing) {
-    if (input.forceDeep && existing.tier !== 'deep') {
+    if (input.forceDeep && !(existing.status === 'queued' && existing.force_deep) && (existing.tier !== 'deep' || existing.status === 'failed')) {
       existing.force_deep = true;
       existing.tier = 'deep';
-      if (['done', 'reduced', 'triaged'].includes(existing.status)) existing.status = 'triaged';
+      if (existing.status === 'failed') {
+        existing.status = existing.raw ? 'triaged' : 'queued';
+        if (!existing.raw) existing.attempts = 0;
+        existing.error = undefined;
+        existing.waiting_stage = undefined;
+      } else if (['done', 'reduced', 'triaged'].includes(existing.status) || (existing.status === 'waiting' && existing.raw)) {
+        existing.status = 'triaged';
+        existing.error = undefined;
+        existing.waiting_stage = undefined;
+      }
       if (input.memo) existing.memo = input.memo;
       save(existing);
       notifyEnqueued();

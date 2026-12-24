@@ -82,6 +82,9 @@ function state(): Check[] {
   const total = Object.values(c).reduce((a, b) => a + b, 0);
   out.push({ level: 'ok', name: '대기열', detail: total ? Object.entries(c).map(([k, v]) => `${k} ${v}`).join(' · ') : '비어 있음' });
   if (c.failed) out.push({ level: 'warn', name: '실패 항목', detail: `${c.failed}건`, fix: 'npm run cli -- retry' });
+  const pendingProcess = (c.captured || 0) + (c.triaged || 0);
+  if (pendingProcess >= 10) out.push({ level: 'warn', name: '처리 대기', detail: `${pendingProcess}건`, fix: 'npm run cli -- process (serve 로그의 capture/assets/process 오류 확인)' });
+  if ((c.reduced || 0) >= 10) out.push({ level: 'warn', name: '주제 반영 대기', detail: `${c.reduced}건`, fix: 'npm run cli -- reflect (serve 로그의 reflect 오류 확인)' });
   const missing = Q.all().filter((i) => i.status === 'queued' && i.file && !fs.existsSync(i.file));
   if (missing.length) out.push({ level: 'fail', name: '업로드 파일', detail: `대기열이 가리키는 파일 ${missing.length}개 없음`, fix: '백업에서 restore 하거나, 해당 대기열 항목(data/queue/<id>.json)을 지운 뒤 웹 UI 파일 수집으로 다시 올리기(항목이 남아 있으면 같은 내용은 중복으로 처리된다)' });
   {

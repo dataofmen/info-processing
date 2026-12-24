@@ -5,6 +5,9 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { isolateTestGit } from './helpers/git-env.mjs';
+
+isolateTestGit();
 
 // claim 사이의 유형 관계(D23): 제안은 후보로만, 구절은 원문과 대조, 승인된 것만 출발 노트에 쓴다
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relations-test-'));

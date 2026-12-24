@@ -11,6 +11,8 @@ export class LimitError extends Error {}
 export class UnavailableError extends Error {}
 
 const LIMIT_RE = /rate.?limit|quota|usage limit|limit reached|resource.?exhausted|\b429\b|too many requests|exceeded|credit balance|hit your (?:\S+\s+){0,3}limit|(?:weekly|daily|5-hour|session|spending)\s+limit/i;
+// 종료 코드 0 응답에서는 일반 본문에 등장하는 'quota'/'exceeded'/'429' 단어를 한도 오류로 오판하지 않는다.
+const EXIT0_LIMIT_RE = /rate.?limit(?:ed)?|usage limit|limit reached|resource.?exhausted|too many requests|credit balance|quota\s+(?:exceeded|reached|exhausted)|hit your (?:\S+\s+){0,3}limit|(?:weekly|daily|5-hour|session|spending)\s+limit/i;
 
 function sandboxDir() {
   const d = path.join(os.tmpdir(), 'info-pipeline-llm');
@@ -42,6 +44,7 @@ function run(cmd: string, args: string[], stdin: string | null, timeoutMs = 6 * 
         return reject(new Error(`${cmd} 종료 코드 ${code}${detail ? `: ${detail}` : ''}`));
       }
       if (!out.trim() && LIMIT_RE.test(err)) return reject(new LimitError(`${cmd}: 사용량 제한`));
+      if (!out.includes('{') && EXIT0_LIMIT_RE.test(both)) return reject(new LimitError(`${cmd}: 사용량 제한`));
       resolve(out);
     });
     if (stdin !== null) p.stdin.end(stdin);
@@ -62,11 +65,13 @@ const ollama = (model: string) => async (prompt: string, minTimeoutMs = 0) => {
   const r = await fetch(`${config.ollama.url}/api/chat`, {
     method: 'POST',
     body: JSON.stringify({ model, stream: false, format: 'json', think: false, messages: [{ role: 'user', content: `${prompt}\n\n${HEAD}` }] }),
-    signal: minTimeoutMs ? AbortSignal.timeout(minTimeoutMs) : undefined,
+    signal: AbortSignal.timeout(Math.max(config.agy.timeoutMs, minTimeoutMs)),
   });
   if (r.status === 404) throw new UnavailableError(`ollama: 모델 ${model} 없음 (ollama pull ${model})`);
   if (!r.ok) throw new Error(`ollama ${r.status}`);
-  return ((await r.json()) as any).message.content;
+  const j: any = await r.json();
+  if (typeof j?.message?.content !== 'string') throw new Error('ollama 응답 형식 오류');
+  return j.message.content;
 };
 
 export type ProviderTool = 'agy' | 'claude' | 'ollama';
@@ -160,7 +165,8 @@ export async function embed(texts: string[], timeoutMs?: number): Promise<number
       return null;
     }
     if (!r.ok) return null;
-    return ((await r.json()) as any).embeddings;
+    const embs = ((await r.json()) as any)?.embeddings;
+    return Array.isArray(embs) && embs.length === texts.length && embs.every((v: unknown) => Array.isArray(v) && v.length > 0) ? embs : null;
   } catch {
     return null;
   }

@@ -42,6 +42,22 @@ case "$FAKE_CLAUDE_MODE" in
     printf "stderr warning detail\\n" >&2
     exit 1
     ;;
+  limit-zero)
+    printf "You've hit your usage limit · resets 9am\\n"
+    exit 0
+    ;;
+  prose-quota-then-json)
+    if [ "$(wc -l < "$FAKE_CLAUDE_CALLS" | tr -d ' ')" = "1" ]; then
+      printf "This article discusses quota allocation.\\n"
+    else
+      printf '{"ok":true}\\n'
+    fi
+    exit 0
+    ;;
+  json-mentions-limit)
+    printf '{"ok":true,"note":"discusses rate limit handling"}\\n'
+    exit 0
+    ;;
   *)
     printf '{"ok":true}\\n'
     ;;
@@ -110,6 +126,39 @@ test('claude 5-hour limit on stdout throws LimitError without retry', async () =
   process.env.FAKE_CLAUDE_MODE = 'five-hour';
   try {
     await assert.rejects(ask(['claude'], 'p', ok), LimitError);
+    assert.equal(readCalls(claudeCalls).length, 1);
+  } finally {
+    process.env.FAKE_CLAUDE_MODE = 'ok';
+  }
+});
+
+test('exit-0 plain-text limit throws LimitError without retry; JSON mentioning rate limit succeeds', async () => {
+  resetCalls();
+  process.env.FAKE_CLAUDE_MODE = 'limit-zero';
+  try {
+    await assert.rejects(ask(['claude'], 'p', ok), LimitError);
+    assert.equal(readCalls(claudeCalls).length, 1);
+  } finally {
+    process.env.FAKE_CLAUDE_MODE = 'ok';
+  }
+
+  resetCalls();
+  process.env.FAKE_CLAUDE_MODE = 'prose-quota-then-json';
+  try {
+    const r = await ask(['claude'], 'p', ok);
+    assert.equal(r.provider, 'claude');
+    assert.deepEqual(r.value, { ok: true });
+    assert.equal(readCalls(claudeCalls).length, 2, 'ordinary prose mentioning quota must keep format-error retry');
+  } finally {
+    process.env.FAKE_CLAUDE_MODE = 'ok';
+  }
+
+  resetCalls();
+  process.env.FAKE_CLAUDE_MODE = 'json-mentions-limit';
+  try {
+    const r = await ask(['claude'], 'p', ok);
+    assert.equal(r.provider, 'claude');
+    assert.equal(r.value.ok, true);
     assert.equal(readCalls(claudeCalls).length, 1);
   } finally {
     process.env.FAKE_CLAUDE_MODE = 'ok';

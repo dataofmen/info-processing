@@ -98,90 +98,93 @@ export async function runReflect() {
   const written: string[] = [];
   const byTitle = new Map(topics.map((t) => [String(t.data.title), t]));
   const assigned = new Map<string, string[]>();
-  let created = 0;
-  for (const t of r.value.topics.filter((t) => t?.title)) {
-    const existing = byTitle.get(t.title);
-    if (!existing && created >= 5) continue;
-    const notes = (t.notes || []).filter((n) => validNotes.has(n.note));
-    const refs = (t.refs || []).filter((n) => validSources.has(n.source));
-    if (!existing && notes.length + refs.length < 2) continue;
-    const name = existing?.name || slugify(t.title);
-    const noteLines = existing ? section(existing.body, '노트') : [];
-    const refLines = existing ? section(existing.body, '참고 자료') : [];
-    const have = new Set([...noteLines, ...refLines].map(linkName));
-    for (const n of notes) if (!have.has(n.note)) (noteLines.push(`- [[${n.note}]] — ${n.line}`), have.add(n.note));
-    for (const s of refs) {
-      if (have.has(s.source)) continue;
-      const title = sources.find((x) => x.name === s.source)?.data.title || s.source;
-      refLines.push(`- [[${s.source}|${wikiAlias(title)}]] — ${s.line}`);
-      have.add(s.source);
-    }
-    for (const n of notes) assigned.set(n.note, [...(assigned.get(n.note) || []), name]);
-    for (const s of refs) assigned.set(s.source, [...(assigned.get(s.source) || []), name]);
-    const oldOverview = existing?.body.match(/## 개요\n([\s\S]*?)(?=\n## |$)/)?.[1] || '';
-    const overview = stripBadLinks(t.overview || oldOverview, validNotes);
-    const data = {
-      type: 'topic',
-      title: t.title,
-      description: t.description || existing?.data.description,
-      created: existing?.data.created || now(),
-      updated: now(),
-      notes_count: noteLines.length,
-      refs_count: refLines.length,
-    };
-    writeFile(kpath('topics', `${name}.md`), stringifyDoc(data, renderTopic(t.title, overview, noteLines, refLines)));
-    written.push(`topics/${name}.md`);
-    if (!existing) created++;
-  }
-
-  // reweave: 관련 링크를 양방향으로 추가(한 번에 기존 노트 최대 N개 수정)
   const noteByName = new Map(allNotes.map((n) => [n.name, n]));
   const touched = new Set<string>();
-  const addRelated = (n: Note, other: string) => {
-    const lines = section(n.body, '관련');
-    if (lines.some((l) => linkName(l) === other)) return;
-    const item = `- [[${other}]]`;
-    if (lines.length) n.body = n.body.replace(/## 관련\n/, `## 관련\n${item}\n`);
-    else if (n.body.includes('\n---\n출처:')) n.body = n.body.replace('\n---\n출처:', `\n## 관련\n${item}\n\n---\n출처:`);
-    else n.body = `${n.body.trim()}\n\n## 관련\n${item}\n`;
-  };
-  for (const rel of r.value.related) {
-    const a = noteByName.get(rel.note);
-    if (!a || !pendingNames.has(a.name)) continue;
-    for (const o of (rel.related || []).slice(0, 3)) {
-      const b = noteByName.get(o);
-      if (!b || b.name === a.name) continue;
-      if (!pendingNames.has(b.name) && !touched.has(b.name) && touched.size >= config.limits.reweavePerRun) continue;
-      addRelated(a, b.name);
-      addRelated(b, a.name);
-      touched.add(a.name);
-      touched.add(b.name);
+  let created = 0;
+  try {
+    for (const t of r.value.topics.filter((t) => t?.title)) {
+      const existing = byTitle.get(t.title);
+      if (!existing && created >= 5) continue;
+      const notes = (t.notes || []).filter((n) => validNotes.has(n.note));
+      const refs = (t.refs || []).filter((n) => validSources.has(n.source));
+      if (!existing && notes.length + refs.length < 2) continue;
+      const name = existing?.name || slugify(t.title);
+      if (!name) continue;
+      const noteLines = existing ? section(existing.body, '노트') : [];
+      const refLines = existing ? section(existing.body, '참고 자료') : [];
+      const have = new Set([...noteLines, ...refLines].map(linkName));
+      for (const n of notes) if (!have.has(n.note)) (noteLines.push(`- [[${n.note}]] — ${n.line}`), have.add(n.note));
+      for (const s of refs) {
+        if (have.has(s.source)) continue;
+        const title = sources.find((x) => x.name === s.source)?.data.title || s.source;
+        refLines.push(`- [[${s.source}|${wikiAlias(title)}]] — ${s.line}`);
+        have.add(s.source);
+      }
+      for (const n of notes) assigned.set(n.note, [...(assigned.get(n.note) || []), name]);
+      for (const s of refs) assigned.set(s.source, [...(assigned.get(s.source) || []), name]);
+      const oldOverview = existing?.body.match(/## 개요\n([\s\S]*?)(?=\n## |$)/)?.[1] || '';
+      const overview = stripBadLinks(t.overview || oldOverview, validNotes);
+      const data = {
+        type: 'topic',
+        title: t.title,
+        description: t.description || existing?.data.description,
+        created: existing?.data.created || now(),
+        updated: now(),
+        notes_count: noteLines.length,
+        refs_count: refLines.length,
+      };
+      writeFile(kpath('topics', `${name}.md`), stringifyDoc(data, renderTopic(t.title, overview, noteLines, refLines)));
+      written.push(`topics/${name}.md`);
+      if (!existing) created++;
     }
-  }
 
-  // 반영 표시 + 주제 기록
-  for (const n of [...claims, ...lights]) {
-    n.data.reflected = true;
-    n.data.topics = [...new Set([...(n.data.topics || []), ...(assigned.get(n.name) || [])])];
-    if (!n.data.topics.length) delete n.data.topics;
-    touched.add(n.name);
-  }
-  const noteLike = new Map([...allNotes, ...sources].map((n) => [n.name, n]));
-  for (const name of touched) {
-    const n = noteLike.get(name)!;
-    writeFile(kpath(n.rel), stringifyDoc(n.data, n.body));
-    written.push(n.rel);
-  }
+    // reweave: 관련 링크를 양방향으로 추가(한 번에 기존 노트 최대 N개 수정)
+    const addRelated = (n: Note, other: string) => {
+      const lines = section(n.body, '관련');
+      if (lines.some((l) => linkName(l) === other)) return;
+      const item = `- [[${other}]]`;
+      if (lines.length) n.body = n.body.replace(/## 관련\n/, `## 관련\n${item}\n`);
+      else if (n.body.includes('\n---\n출처:')) n.body = n.body.replace('\n---\n출처:', `\n## 관련\n${item}\n\n---\n출처:`);
+      else n.body = `${n.body.trim()}\n\n## 관련\n${item}\n`;
+    };
+    for (const rel of r.value.related) {
+      const a = noteByName.get(rel.note);
+      if (!a || !pendingNames.has(a.name)) continue;
+      for (const o of (rel.related || []).slice(0, 3)) {
+        const b = noteByName.get(o);
+        if (!b || b.name === a.name) continue;
+        if (!pendingNames.has(b.name) && !touched.has(b.name) && touched.size >= config.limits.reweavePerRun) continue;
+        addRelated(a, b.name);
+        addRelated(b, a.name);
+        touched.add(a.name);
+        touched.add(b.name);
+      }
+    }
 
-  // 해설 노트(D26)는 그 출처의 노트가 엮인 주제를 따라간다: 주제 링크와 reflected를 지금 상태에 맞춘다
-  for (const id of new Set([...claims.flatMap((c) => (Array.isArray(c.data.sources) ? c.data.sources : [])), ...lights.map((l) => l.name)].map(String))) written.push(...connectExplainer(id));
+    // 반영 표시 + 주제 기록
+    for (const n of [...claims, ...lights]) {
+      n.data.reflected = true;
+      n.data.topics = [...new Set([...(n.data.topics || []), ...(assigned.get(n.name) || [])])];
+      if (!n.data.topics.length) delete n.data.topics;
+      touched.add(n.name);
+    }
+    const noteLike = new Map([...allNotes, ...sources].map((n) => [n.name, n]));
+    for (const name of touched) {
+      const n = noteLike.get(name)!;
+      writeFile(kpath(n.rel), stringifyDoc(n.data, n.body));
+      written.push(n.rel);
+    }
 
-  const problems = verifyAll({ only: [...new Set(written)] });
-  if (problems.length) {
+    // 해설 노트(D26)는 그 출처의 노트가 엮인 주제를 따라간다: 주제 링크와 reflected를 지금 상태에 맞춘다
+    for (const id of new Set([...claims.flatMap((c) => (Array.isArray(c.data.sources) ? c.data.sources : [])), ...lights.map((l) => l.name)].map(String))) written.push(...connectExplainer(id));
+
+    const problems = verifyAll({ only: [...new Set(written)] });
+    if (problems.length) throw new Error(`reflect verify 실패(되돌림): ${problems.slice(0, 5).join(' / ')}`);
+    gitCommit(config.knowledgeDir, `reflect(${r.provider}): notes ${claims.length}, refs ${lights.length}, topics +${created}/${r.value.topics.length}`);
+  } catch (e) {
     gitRevert(config.knowledgeDir);
-    throw new Error(`reflect verify 실패(되돌림): ${problems.slice(0, 5).join(' / ')}`);
+    throw e;
   }
-  gitCommit(config.knowledgeDir, `reflect(${r.provider}): notes ${claims.length}, refs ${lights.length}, topics +${created}/${r.value.topics.length}`);
 
   const doneSources = new Set([...claims.flatMap((c) => c.data.sources || []), ...lights.map((l) => l.name)]);
   for (const it of Q.all()) {

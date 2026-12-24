@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { serve } from '@hono/node-server';
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
@@ -36,14 +37,14 @@ export function buildServer() {
     'search',
     { annotations: READ,
       description: '지식 저장소 검색(전문 + 의미 검색 융합). 한국어·영어 모두 가능. types로 좁히기: topic, claim, explainer(해설 노트), source, raw',
-      inputSchema: { query: z.string(), types: z.array(z.enum(DOC_TYPES)).optional(), limit: z.number().int().min(1).max(50).optional() },
+      inputSchema: { query: z.string().max(1000), types: z.array(z.enum(DOC_TYPES)).optional(), limit: z.number().int().min(1).max(50).optional() },
     },
     async ({ query, types, limit }) => text(await S.search(query, { types, limit })),
   );
 
   s.registerTool(
     'get_note',
-    { annotations: READ, description: '노트·주제·출처 노트·해설 노트 본문을 이름 또는 경로로 가져온다. 역링크와 나가는 링크 포함. 해설 노트의 이름은 "<출처 id>.explainer"', inputSchema: { name: z.string() } },
+    { annotations: READ, description: '노트·주제·출처 노트·해설 노트 본문을 이름 또는 경로로 가져온다. 역링크와 나가는 링크 포함. 해설 노트의 이름은 "<출처 id>.explainer"', inputSchema: { name: z.string().min(1).max(500) } },
     async ({ name }) => {
       const d = S.getDoc(name);
       if (!d) return text(`없음: ${name}`);
@@ -53,7 +54,7 @@ export function buildServer() {
 
   s.registerTool(
     'get_source',
-    { annotations: READ, description: '원문(raw)을 가져온다. 출처 노트 id(예: 20260929-x-ab12cd34) 또는 경로', inputSchema: { id: z.string(), max_chars: z.number().int().optional() } },
+    { annotations: READ, description: '원문(raw)을 가져온다. 출처 노트 id(예: 20260929-x-ab12cd34) 또는 경로', inputSchema: { id: z.string().min(1).max(500), max_chars: z.number().int().min(1).max(200_000).optional() } },
     async ({ id, max_chars }) => {
       const d = S.getDoc(id.endsWith('.raw') ? id : `${id}.raw`) || S.getDoc(id);
       if (!d) return text(`없음: ${id}`);
@@ -65,7 +66,7 @@ export function buildServer() {
 
   s.registerTool(
     'get_backlinks',
-    { annotations: READ, description: '이 노트를 인용한 노트 목록(type으로 종류를 알 수 있다. 원자 노트·출처 노트의 해설 노트도 여기에 나온다)', inputSchema: { name: z.string() } },
+    { annotations: READ, description: '이 노트를 인용한 노트 목록(type으로 종류를 알 수 있다. 원자 노트·출처 노트의 해설 노트도 여기에 나온다)', inputSchema: { name: z.string().min(1).max(500) } },
     async ({ name }) => {
       const d = S.getDoc(name);
       return text(d ? S.backlinks(d.path) : `없음: ${name}`);
@@ -74,14 +75,14 @@ export function buildServer() {
 
   s.registerTool(
     'list_recent',
-    { annotations: READ, description: '최근 수집·증류된 항목. type: source(기본) · claim · explainer(해설 노트) · topic · raw', inputSchema: { type: z.enum(DOC_TYPES).optional(), limit: z.number().int().max(100).optional() } },
+    { annotations: READ, description: '최근 수집·증류된 항목. type: source(기본) · claim · explainer(해설 노트) · topic · raw', inputSchema: { type: z.enum(DOC_TYPES).optional(), limit: z.number().int().min(1).max(100).optional() } },
     async ({ type, limit }) => text(S.recent([type || 'source'], limit || 20)),
   );
 
   // --- 쓰기 도구: git에 직접 쓰지 않고 대기열에만 넣는다 ---
   s.registerTool(
     'capture_url',
-    { annotations: WRITE, description: 'URL을 수집 대기열에 넣는다(맥미니 파이프라인이 처리). deep=true면 깊게 증류', inputSchema: { url: z.string().url(), memo: z.string().optional(), deep: z.boolean().optional() } },
+    { annotations: WRITE, description: 'URL을 수집 대기열에 넣는다(맥미니 파이프라인이 처리). deep=true면 깊게 증류', inputSchema: { url: z.string().url(), memo: z.string().max(4000).optional(), deep: z.boolean().optional() } },
     async ({ url, memo, deep }) => {
       const r = Q.enqueue({ url, memo, forceDeep: deep, origin: 'mcp' });
       return text(r.duplicate ? (r.promoted ? `이미 있음 → 깊게로 올림: ${r.item.id}` : `이미 저장됨: ${r.item.id} (${r.item.status})`) : `대기열 추가: ${r.item.id}`);
@@ -90,7 +91,7 @@ export function buildServer() {
 
   s.registerTool(
     'promote',
-    { annotations: WRITE, description: '보관만/가볍게 등급의 출처를 깊게로 올려 다시 증류(수집이 끝난 항목만)', inputSchema: { id: z.string() } },
+    { annotations: WRITE, description: '보관만/가볍게 등급의 출처를 깊게로 올려 다시 증류(수집이 끝난 항목만)', inputSchema: { id: z.string().min(1).max(128) } },
     async ({ id }) => text(Q.promote(id).message),
   );
 
@@ -111,7 +112,7 @@ export function buildServer() {
 
   s.registerTool('get_knowledge_candidate', {
     annotations: READ, description: '승인 전 대화 지식 후보 내용 검토',
-    inputSchema: { id: z.string() },
+    inputSchema: { id: z.string().min(1).max(128) },
   }, async ({id}) => text(C.getCandidate(id)));
 
   // 승인·거절 도구는 두지 않는다. 승인은 사람이 tailnet 전용 웹 UI(/ops/candidates)에서만 한다.
@@ -172,6 +173,7 @@ function noteRejected() {
  */
 export function mcpHttp() {
   const app = new Hono();
+  app.use('/mcp*', bodyLimit({ maxSize: 256 * 1024, onError: (c) => c.text('payload too large', 413) }));
   const handle = async (req: Request, via: string) => {
     const what = await describeRpc(req);
     if (what) log(`MCP ${what} (${via}, ${clean(req.headers.get('user-agent'))})`);
