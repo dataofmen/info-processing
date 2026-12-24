@@ -4,6 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { HERMETIC_GIT_ENV, isolateTestGit } from './helpers/git-env.mjs';
+
+isolateTestGit();
 
 // 기기 두 대를 흉내 낸다. config는 프로세스마다 정해지므로 CLI를 따로 띄운다.
 const repo = path.resolve(import.meta.dirname, '..');
@@ -12,7 +15,7 @@ const machine = (name) => {
   const r = path.join(tmp, name);
   return {
     root: r,
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, KNOWLEDGE_DIR: path.join(r, 'knowledge'), ASSETS_DIR: path.join(r, 'assets'), STATE_DIR: path.join(r, 'state'), INDEX_DB: path.join(r, 'index.db'), BROWSER_PROFILE: path.join(r, 'profile'), OLLAMA_URL: 'http://127.0.0.1:9' },
+    env: { ...HERMETIC_GIT_ENV, PATH: process.env.PATH, HOME: process.env.HOME, KNOWLEDGE_DIR: path.join(r, 'knowledge'), ASSETS_DIR: path.join(r, 'assets'), STATE_DIR: path.join(r, 'state'), INDEX_DB: path.join(r, 'index.db'), BROWSER_PROFILE: path.join(r, 'profile'), OLLAMA_URL: 'http://127.0.0.1:9' },
   };
 };
 const cli = (m, ...args) => spawnSync(process.execPath, ['src/cli.ts', ...args], { cwd: repo, env: m.env, encoding: 'utf8' });

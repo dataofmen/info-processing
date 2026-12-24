@@ -4,7 +4,7 @@ import { kpath } from '../config.ts';
 import * as Q from '../queue.ts';
 import { notify } from '../notify.ts';
 import { capturedMessage } from '../notify-text.ts';
-import { gitCommit, log, stringifyDoc, writeFile, now } from '../util.ts';
+import { gitCommit, gitFailureReason, gitRevert, log, stringifyDoc, writeFile, now } from '../util.ts';
 import { config } from '../config.ts';
 import { LoginRequired, closeBrowser, download, render } from '../capture/browser.ts';
 import { fromClipperMd, fromFxTwitter, fromHtml, fromPdf, type Extracted } from '../capture/extract.ts';
@@ -57,13 +57,18 @@ async function extract(item: Q.Item): Promise<Extracted & { pdf?: string; source
   return await fromHtml(r.html, r.finalUrl);
 }
 
-export async function captureOne(item: Q.Item): Promise<boolean> {
+export type CaptureOneResult = { ok: boolean; assets: string[] };
+export type RunCaptureResult = { captured: number; assets: string[] };
+
+export async function captureOne(item: Q.Item, deps: { extract?: typeof extract } = {}): Promise<CaptureOneResult> {
   item.attempts++;
   try {
-    const x = await extract(item);
+    const x = await (deps.extract ?? extract)(item);
     const quality = x.wordCount < 15 && !/!\[/.test(x.markdown) ? 'partial' : 'complete';
     const { markdown, images } = await storeImages(item.id, x.markdown, x.title);
+    const writtenAssets = [...images, ...(x.pdf ? [x.pdf] : [])];
     const rel = path.join('raw', item.id.slice(0, 4), item.id.slice(4, 6), `${item.id}.raw.md`);
+    const commitPaths = images.length ? [rel, 'ops/image-map.json'] : [rel];
     const data = {
       type: 'raw',
       id: item.id,
@@ -85,12 +90,17 @@ export async function captureOne(item: Q.Item): Promise<boolean> {
       pdf: x.pdf,
       memo: item.memo,
     };
-    writeFile(kpath(rel), stringifyDoc(data, `# ${x.title}\n\n${markdown}`));
-    gitCommit(config.knowledgeDir, `capture: ${item.id} ${x.title.slice(0, 60)}`);
+    try {
+      writeFile(kpath(rel), stringifyDoc(data, `# ${x.title}\n\n${markdown}`));
+      gitCommit(config.knowledgeDir, `capture: ${item.id} ${x.title.slice(0, 60)}`, commitPaths);
+    } catch (e) {
+      gitRevert(config.knowledgeDir, commitPaths);
+      throw e;
+    }
     Object.assign(item, { status: 'captured', raw: rel, title: x.title, error: undefined });
     Q.save(item);
     await notify(capturedMessage({ title: x.title, platform: item.platform, author: x.author, images: images.length, partial: quality === 'partial' }, { web: config.webUrl, id: item.id }));
-    return true;
+    return { ok: true, assets: writtenAssets };
   } catch (e: any) {
     if (e instanceof LoginRequired) {
       Object.assign(item, { status: 'waiting', waiting_stage: 'queued', error: e.message });
@@ -99,33 +109,48 @@ export async function captureOne(item: Q.Item): Promise<boolean> {
         loginAlerted.add(e.platform);
         await notify(`🔐 ${e.platform} 재로그인 필요. 맥미니에서 npm run login 후 대기 중인 글을 다시 처리합니다.`);
       }
-      return false;
+      return { ok: false, assets: [] };
     }
-    log('capture 실패', item.url, e.message);
+    const errMsg = e?.stderr ? gitFailureReason(e) : String(e?.message || e);
+    log('capture 실패', item.url, errMsg);
     if (item.attempts < 2 && !(e instanceof BlockedUrlError)) {
-      item.error = e.message;
+      item.error = errMsg;
       Q.save(item);
-      return false;
+      return { ok: false, assets: [] };
     }
-    Object.assign(item, { status: 'failed', error: e.message });
+    Object.assign(item, { status: 'failed', error: errMsg });
     Q.save(item);
-    await notify(`❌ 추출 실패: ${item.url}\n${e.message}\n→ 그 기기의 Web Clipper로 "파일로 저장" 후 웹 UI 홈의 파일 수집으로 올려 주세요.`);
-    return false;
+    await notify(`❌ 추출 실패: ${item.url}\n${errMsg}\n→ 그 기기의 Web Clipper로 "파일로 저장" 후 웹 UI 홈의 파일 수집으로 올려 주세요.`);
+    return { ok: false, assets: [] };
   }
 }
 
-export async function runCapture(opts: { retryWaiting?: boolean } = {}) {
-  const items = Q.all().filter((i) => i.status === 'queued' || (opts.retryWaiting && i.status === 'waiting' && i.waiting_stage === 'queued'));
-  if (!items.length) return 0;
-  log(`capture: ${items.length}건`);
-  let ok = 0;
+export async function runCapture(opts: { retryWaiting?: boolean; delayMs?: number } = {}): Promise<RunCaptureResult> {
+  const delayMs = opts.delayMs ?? 2500;
+  const pick = (seen: Set<string>) =>
+    Q.all().filter((i) => !seen.has(i.id) && (i.status === 'queued' || (opts.retryWaiting && i.status === 'waiting' && i.waiting_stage === 'queued')));
+  const seen = new Set<string>();
+  const initial = pick(seen);
+  if (!initial.length) return { captured: 0, assets: [] };
+  log(`capture: ${initial.length}건`);
+  let captured = 0;
+  const assets = new Set<string>();
   try {
-    for (const it of items) {
-      if (await captureOne(it)) ok++;
-      await new Promise((r) => setTimeout(r, 2500)); // 사람 속도
+    let batch = initial;
+    while (batch.length) {
+      for (const it of batch) {
+        seen.add(it.id);
+        const r = await captureOne(it);
+        if (r.ok) {
+          captured++;
+          for (const a of r.assets) assets.add(a);
+        }
+        if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs)); // 사람 속도
+      }
+      batch = pick(seen);
     }
   } finally {
     await closeBrowser();
   }
-  return ok;
+  return { captured, assets: [...assets] };
 }

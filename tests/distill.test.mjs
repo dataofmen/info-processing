@@ -5,6 +5,9 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { isolateTestGit } from './helpers/git-env.mjs';
+
+isolateTestGit();
 
 // 원자 노트 2판(D24): 맥락·근거·한계를 갖춘 노트, 근거 구절은 코드가 원문과 대조, 옛 노트는 원문에서 다시 증류
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'distill-test-'));

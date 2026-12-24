@@ -6,6 +6,9 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { isolateTestGit } from './helpers/git-env.mjs';
+
+isolateTestGit();
 
 // 해설 노트(D26): 원문을 풀어 쓴 별도 노트를 만들고, 출처·원자 노트·주제·원문과 서로 잇는다
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'explain-test-'));

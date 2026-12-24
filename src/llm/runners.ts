@@ -42,6 +42,7 @@ function run(cmd: string, args: string[], stdin: string | null, timeoutMs = 6 * 
         return reject(new Error(`${cmd} 종료 코드 ${code}${detail ? `: ${detail}` : ''}`));
       }
       if (!out.trim() && LIMIT_RE.test(err)) return reject(new LimitError(`${cmd}: 사용량 제한`));
+      if (!out.includes('{') && LIMIT_RE.test(both)) return reject(new LimitError(`${cmd}: 사용량 제한`));
       resolve(out);
     });
     if (stdin !== null) p.stdin.end(stdin);

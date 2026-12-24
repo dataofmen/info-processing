@@ -11,7 +11,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { config, kpath } from './config.ts';
-import { ensureDir, gitCommit, log, now, readDoc, readJson, stringifyDoc, withLock, writeFile, writeJson } from './util.ts';
+import { ensureDir, gitCommit, gitFailureReason, log, now, readDoc, readJson, stringifyDoc, withLock, writeFile, writeJson } from './util.ts';
 import { RELATION_TYPES, relationTarget, verifyAll } from './verify.ts';
 import { rawBody } from './distill.ts';
 
@@ -262,7 +262,7 @@ export function applyApproved(): number {
       writeJson(location(c.id), { ...c, applied_at: now() });
       applied++;
     } catch (e: any) {
-      const why = String(e.message || e).split('\n')[0].slice(0, 200);
+      const why = (e?.stderr ? gitFailureReason(e) : String(e?.message || e).split('\n')[0]).slice(0, 200);
       // 커밋까지 됐으면 되돌리지 않는다. 반영 시각만 못 적은 것이라 다음 실행이 같은 내용임을 보고 표시한다
       if (committed) log(`관계 반영 기록 실패 ${c.id}: ${why}`);
       else {

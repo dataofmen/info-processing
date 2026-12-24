@@ -3,7 +3,7 @@ import path from 'node:path';
 import { config, kpath } from '../config.ts';
 import * as Q from '../queue.ts';
 import { LimitError, ask } from '../llm/runners.ts';
-import { gitCommit, gitRevert, wikiAlias, log, now, readDoc, slugify, stringifyDoc, writeFile } from '../util.ts';
+import { gitCommit, gitFailureReason, gitRevert, wikiAlias, log, now, readDoc, slugify, stringifyDoc, writeFile } from '../util.ts';
 import { verifyAll } from '../verify.ts';
 import { judgeNotes, splitSentences } from '../audit.ts';
 import { connectExplainer, explainerExists, explainerRel, writeExplainer, type Explained } from '../explain.ts';
@@ -545,12 +545,12 @@ export async function runProcess() {
         const problems = verifyAll({ only: written });
         if (problems.length) throw new Error(`verify 실패(되돌림): ${problems.slice(0, 3).join(' / ')}`);
         if (explained && !addExplainer(item.id, written, explained)) explained = undefined;
+        gitCommit(config.knowledgeDir, `reduce(${r.provider}): ${item.id} [${item.tier}] +${r.value.claims.length} notes${explained ? ` +explainer(${explained.provider})` : ''}`);
       } catch (e) {
         // 쓰다 만 파일이 다음 글의 커밋에 섞여 들어가지 않게 한다
         gitRevert(config.knowledgeDir);
         throw e;
       }
-      gitCommit(config.knowledgeDir, `reduce(${r.provider}): ${item.id} [${item.tier}] +${r.value.claims.length} notes${explained ? ` +explainer(${explained.provider})` : ''}`);
       if (r.value.dropped || r.value.lint.length) log(`reduce ${item.id}: 근거 없는 주장 ${r.value.dropped}건 버림 · 형식 주의 ${r.value.lint.length}건`);
       // 새로 증류한 claim만 관계 제안 대상이다(주제에 엮인 뒤 relate 단계가 본다). 기존 claim은 소급하지 않는다
       Object.assign(item, { status: 'reduced', waiting_stage: undefined, error: undefined, relations: r.value.claims.length ? 'pending' : undefined });
@@ -565,10 +565,11 @@ export async function runProcess() {
         log('모든 프로바이더 한도 — 다음 실행으로 미룸');
         break;
       }
-      log('process 실패', item.id, e.message);
-      Object.assign(item, { status: 'failed', error: e.message });
+      const errMsg = e?.stderr ? gitFailureReason(e) : String(e?.message || e);
+      log('process 실패', item.id, errMsg);
+      Object.assign(item, { status: 'failed', error: errMsg });
       Q.save(item);
-      await notifyProcessed(() => processedMessage(sourceOf(item), { kind: 'failed', error: String(e.message) }, linksOf(item)));
+      await notifyProcessed(() => processedMessage(sourceOf(item), { kind: 'failed', error: errMsg }, linksOf(item)));
     }
   }
   return done;

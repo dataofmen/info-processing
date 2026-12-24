@@ -6,6 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
+import { isolateTestGit } from './helpers/git-env.mjs';
+
+isolateTestGit();
 
 // vault 다리(D27): 활성 에포트 ↔ 원자 노트. vault 글은 이 기기 밖(루프백이 아닌 Ollama)으로 나가지 않는다
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'efforts-test-'));
