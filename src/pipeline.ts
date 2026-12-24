@@ -221,7 +221,16 @@ export function createScheduler(opts: {
       for (const [key, at, fn] of opts.slots) {
         if (hm >= at && st[key] !== day) {
           log(`일정 실행: ${key}`);
-          const res = await fn();
+          let res: unknown;
+          try {
+            res = await fn();
+          } catch (e: any) {
+            const errMsg = e?.stderr ? gitFailureReason(e) : String(e?.message || e);
+            log(`일정 오류(${key}):`, errMsg);
+            st[key] = day;
+            writeJson(opts.statePath, st);
+            continue;
+          }
           if (isLockBusy(res)) {
             log(`일정 보류(${key}): 다른 단계 실행 중 — 다음 주기에 재시도`);
             continue;

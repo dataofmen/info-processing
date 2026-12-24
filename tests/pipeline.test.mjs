@@ -46,7 +46,7 @@ const { config } = await import('../src/config.ts');
 const { initKnowledge } = await import('../src/init.ts');
 const { gitFailureReason, readDoc, stringifyDoc, withLock } = await import('../src/util.ts');
 const Q = await import('../src/queue.ts');
-const { captureOne } = await import('../src/stages/capture.ts');
+const { captureOne, runCapture } = await import('../src/stages/capture.ts');
 const { runProcess } = await import('../src/stages/process.ts');
 const { runReflect } = await import('../src/stages/reflect.ts');
 const { captureStage, commitAssetsBestEffort, createScheduler, initScheduleState } = await import('../src/pipeline.ts');
@@ -352,4 +352,53 @@ test('gitFailureReason extracts hook stderr and doctor warns on capture/reflect 
   const checks = await doctor();
   assert.equal(checks.find((c) => c.name === '처리 대기')?.level, 'warn');
   assert.equal(checks.find((c) => c.name === '주제 반영 대기')?.level, 'warn');
+});
+
+test('createScheduler isolates thrown slot errors so later slots and queue capture still run', async () => {
+  const schedPath = path.join(root, 'state', 'schedule-throw.json');
+  const nowDate = new Date(2026, 11, 24, 12, 5, 0);
+  const ran = [];
+  const sched = createScheduler({
+    slots: [
+      ['throwing', '12:00', async () => { ran.push('throwing'); throw new Error('boom'); }],
+      ['after', '12:00', async () => { ran.push('after'); return { ran: true, value: 1 }; }],
+    ],
+    statePath: schedPath,
+    hasQueued: () => true,
+    runCapture: async () => { ran.push('capture'); },
+    now: () => nowDate,
+  });
+  assert.equal(await sched.tick(), true);
+  assert.deepEqual(ran, ['throwing', 'after', 'capture']);
+  const st = JSON.parse(fs.readFileSync(schedPath, 'utf8'));
+  assert.equal(st.throwing, '2026-12-24');
+  assert.equal(st.after, '2026-12-24');
+
+  // Next tick does not retry throwing slot
+  assert.equal(await sched.tick(), true);
+  assert.deepEqual(ran, ['throwing', 'after', 'capture', 'capture']);
+});
+
+test('runCapture bounds items processed in one run even when new items arrive mid-run', async () => {
+  fs.rmSync(config.queueDir, { recursive: true, force: true });
+  const ids = [];
+  for (let i = 1; i <= 3; i++) {
+    ids.push(Q.enqueue({ url: `https://example.com/cap-bound-${i}`, origin: 'cli' }).item.id);
+  }
+  const processed = [];
+  const res = await runCapture({
+    delayMs: 0,
+    maxItems: 2,
+    capture: async (it) => {
+      processed.push(it.id);
+      it.status = 'captured';
+      Q.save(it);
+      // Enqueue a new item mid-run to simulate sustained arrivals
+      if (processed.length === 1) Q.enqueue({ url: 'https://example.com/cap-bound-4', origin: 'cli' });
+      return { ok: true, assets: [`2026/12/${it.id}/img-01.webp`] };
+    },
+  });
+  assert.equal(res.captured, 2);
+  assert.equal(processed.length, 2);
+  assert.equal(Q.all().filter((i) => i.status === 'queued').length, 2);
 });

@@ -11,6 +11,8 @@ export class LimitError extends Error {}
 export class UnavailableError extends Error {}
 
 const LIMIT_RE = /rate.?limit|quota|usage limit|limit reached|resource.?exhausted|\b429\b|too many requests|exceeded|credit balance|hit your (?:\S+\s+){0,3}limit|(?:weekly|daily|5-hour|session|spending)\s+limit/i;
+// 종료 코드 0 응답에서는 일반 본문에 등장하는 'quota'/'exceeded'/'429' 단어를 한도 오류로 오판하지 않는다.
+const EXIT0_LIMIT_RE = /rate.?limit(?:ed)?|usage limit|limit reached|resource.?exhausted|too many requests|credit balance|quota\s+(?:exceeded|reached|exhausted)|hit your (?:\S+\s+){0,3}limit|(?:weekly|daily|5-hour|session|spending)\s+limit/i;
 
 function sandboxDir() {
   const d = path.join(os.tmpdir(), 'info-pipeline-llm');
@@ -42,7 +44,7 @@ function run(cmd: string, args: string[], stdin: string | null, timeoutMs = 6 * 
         return reject(new Error(`${cmd} 종료 코드 ${code}${detail ? `: ${detail}` : ''}`));
       }
       if (!out.trim() && LIMIT_RE.test(err)) return reject(new LimitError(`${cmd}: 사용량 제한`));
-      if (!out.includes('{') && LIMIT_RE.test(both)) return reject(new LimitError(`${cmd}: 사용량 제한`));
+      if (!out.includes('{') && EXIT0_LIMIT_RE.test(both)) return reject(new LimitError(`${cmd}: 사용량 제한`));
       resolve(out);
     });
     if (stdin !== null) p.stdin.end(stdin);

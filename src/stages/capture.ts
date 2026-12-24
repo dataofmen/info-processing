@@ -125,8 +125,10 @@ export async function captureOne(item: Q.Item, deps: { extract?: typeof extract 
   }
 }
 
-export async function runCapture(opts: { retryWaiting?: boolean; delayMs?: number } = {}): Promise<RunCaptureResult> {
+export async function runCapture(opts: { retryWaiting?: boolean; delayMs?: number; maxItems?: number; capture?: typeof captureOne } = {}): Promise<RunCaptureResult> {
   const delayMs = opts.delayMs ?? 2500;
+  const maxItems = Math.max(1, Math.floor(opts.maxItems ?? 20));
+  const captureFn = opts.capture ?? captureOne;
   const pick = (seen: Set<string>) =>
     Q.all().filter((i) => !seen.has(i.id) && (i.status === 'queued' || (opts.retryWaiting && i.status === 'waiting' && i.waiting_stage === 'queued')));
   const seen = new Set<string>();
@@ -137,16 +139,18 @@ export async function runCapture(opts: { retryWaiting?: boolean; delayMs?: numbe
   const assets = new Set<string>();
   try {
     let batch = initial;
-    while (batch.length) {
+    while (batch.length && seen.size < maxItems) {
       for (const it of batch) {
+        if (seen.size >= maxItems) break;
         seen.add(it.id);
-        const r = await captureOne(it);
+        const r = await captureFn(it);
         if (r.ok) {
           captured++;
           for (const a of r.assets) assets.add(a);
         }
         if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs)); // 사람 속도
       }
+      if (seen.size >= maxItems) break;
       batch = pick(seen);
     }
   } finally {
