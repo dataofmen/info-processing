@@ -22,6 +22,14 @@ async function isPdf(url: string) {
   }
 }
 
+const safeDecode = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
+
 async function extract(item: Q.Item): Promise<Extracted & { pdf?: string; source?: string }> {
   if (item.file) {
     const buf = fs.readFileSync(item.file);
@@ -33,7 +41,7 @@ async function extract(item: Q.Item): Promise<Extracted & { pdf?: string; source
   await assertPublicHost(item.url);
   if (item.platform === 'pdf') {
     const { buf } = await download(item.url);
-    return { ...fromPdf(buf, decodeURIComponent(path.basename(new URL(item.url).pathname)).replace(/\.pdf$/i, '')), pdf: storeFile(item.id, buf, 'source.pdf') };
+    return { ...fromPdf(buf, safeDecode(path.basename(new URL(item.url).pathname)).replace(/\.pdf$/i, '')), pdf: storeFile(item.id, buf, 'source.pdf') };
   }
   if (item.platform === 'x') {
     try {
@@ -60,12 +68,12 @@ async function extract(item: Q.Item): Promise<Extracted & { pdf?: string; source
 export type CaptureOneResult = { ok: boolean; assets: string[] };
 export type RunCaptureResult = { captured: number; assets: string[] };
 
-export async function captureOne(item: Q.Item, deps: { extract?: typeof extract } = {}): Promise<CaptureOneResult> {
+export async function captureOne(item: Q.Item, deps: { extract?: typeof extract; storeImages?: typeof storeImages } = {}): Promise<CaptureOneResult> {
   item.attempts++;
   try {
     const x = await (deps.extract ?? extract)(item);
     const quality = x.wordCount < 15 && !/!\[/.test(x.markdown) ? 'partial' : 'complete';
-    const { markdown, images } = await storeImages(item.id, x.markdown, x.title);
+    const { markdown, images } = await (deps.storeImages ?? storeImages)(item.id, x.markdown, x.title);
     const writtenAssets = [...images, ...(x.pdf ? [x.pdf] : [])];
     const rel = path.join('raw', item.id.slice(0, 4), item.id.slice(4, 6), `${item.id}.raw.md`);
     const commitPaths = images.length ? [rel, 'ops/image-map.json'] : [rel];

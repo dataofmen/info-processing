@@ -5,15 +5,20 @@ import { embed } from './llm/runners.ts';
 
 let db: DatabaseSync | null = null;
 let mtime = 0;
+let dbPath = '';
 
 /** 색인이 다시 만들어지면 자동으로 새 파일을 연다 */
 export function idx(): DatabaseSync {
   const m = fs.existsSync(config.indexDb) ? fs.statSync(config.indexDb).mtimeMs : 0;
-  if (!db || m !== mtime) {
+  if (!db || m !== mtime || dbPath !== config.indexDb) {
     db?.close();
-    if (!m) throw new Error('색인 없음: npm run index 를 먼저 실행하세요');
+    db = null;
+    mtime = 0;
+    dbPath = '';
+    if (!m) throw new Error('색인 없음: npm run cli -- index 를 먼저 실행하세요');
     db = new DatabaseSync(config.indexDb, { readOnly: true });
     mtime = m;
+    dbPath = config.indexDb;
   }
   return db;
 }
@@ -31,23 +36,37 @@ function snippetOf(body: string, q: string) {
   return i < 0 ? body.replace(/^---[\s\S]*?---/, '').replace(/[#>*\-\n]+/g, ' ').slice(0, 160) : (s ? '…' : '') + body.slice(s, i + q.length + 100).replace(/\n+/g, ' ');
 }
 
+const escLike = (t: string) => t.replace(/[\\%_]/g, '\\$&');
+
 function keyword(q: string, types: string[] | undefined, limit: number): Hit[] {
   const d = idx();
   const tf = types?.length ? `AND d.type IN (${types.map(() => '?').join(',')})` : '';
-  const terms = q.split(/\s+/).filter(Boolean);
+  const terms = q.trim().split(/\s+/).filter(Boolean).slice(0, 12);
+  if (!terms.length) return [];
+  const runLike = () => {
+    const where = terms.map(() => "(d.title LIKE ? ESCAPE '\\' OR d.body LIKE ? ESCAPE '\\')").join(' AND ');
+    const args = terms.flatMap((t) => {
+      const pat = `%${escLike(t)}%`;
+      return [pat, pat];
+    });
+    return d.prepare(`SELECT ${COLS}, d.body, 0 s FROM docs d WHERE ${where} ${tf} ORDER BY (d.title LIKE ? ESCAPE '\\') DESC, d.created DESC LIMIT ?`).all(...args, ...(types || []), `%${escLike(terms[0])}%`, limit) as any[];
+  };
   let rows: any[] = [];
   if (terms.every((t) => [...t].length >= 3)) {
     const match = terms.map((t) => `"${t.replace(/"/g, '""')}"`).join(' AND ');
-    rows = d.prepare(`SELECT ${COLS}, d.body, bm25(fts, 5.0, 1.0) s FROM fts JOIN docs d ON d.path = fts.path WHERE fts MATCH ? ${tf} ORDER BY s LIMIT ?`).all(match, ...(types || []), limit) as any[];
+    try {
+      rows = d.prepare(`SELECT ${COLS}, d.body, bm25(fts, 5.0, 1.0) s FROM fts JOIN docs d ON d.path = fts.path WHERE fts MATCH ? ${tf} ORDER BY s LIMIT ?`).all(match, ...(types || []), limit) as any[];
+    } catch {
+      rows = runLike();
+    }
   } else {
-    const where = terms.map(() => '(d.title LIKE ? OR d.body LIKE ?)').join(' AND ');
-    const args = terms.flatMap((t) => [`%${t}%`, `%${t}%`]);
-    rows = d.prepare(`SELECT ${COLS}, d.body, 0 s FROM docs d WHERE ${where} ${tf} ORDER BY (d.title LIKE ?) DESC, d.created DESC LIMIT ?`).all(...args, ...(types || []), `%${terms[0]}%`, limit) as any[];
+    rows = runLike();
   }
   return rows.map((r, i) => ({ ...r, snippet: snippetOf(r.body, terms[0]), body: undefined, score: 1 / (60 + i) }));
 }
 
 async function semantic(q: string, types: string[] | undefined, limit: number): Promise<Hit[]> {
+  if (!q.trim()) return [];
   const d = idx();
   const has = d.prepare("SELECT 1 FROM sqlite_master WHERE name='emb'").get();
   if (!has) return [];
@@ -55,13 +74,16 @@ async function semantic(q: string, types: string[] | undefined, limit: number): 
   if (!qv) return [];
   const rows = d.prepare(`SELECT e.v, ${COLS} FROM emb e JOIN docs d ON d.path = e.path`).all() as any[];
   const qn = Math.hypot(...qv);
+  if (!qn) return [];
   const scored = rows
     .filter((r) => !types?.length || types.includes(r.type))
     .map((r) => {
       const v = vec(r.v);
+      if (v.length !== qv.length) return { ...r, v: undefined, sim: 0 };
       let dot = 0, n = 0;
       for (let i = 0; i < v.length; i++) (dot += v[i] * qv[i]), (n += v[i] * v[i]);
-      return { ...r, v: undefined, sim: dot / (Math.sqrt(n) * qn) };
+      const denom = Math.sqrt(n) * qn;
+      return { ...r, v: undefined, sim: denom > 0 ? dot / denom : 0 };
     })
     .sort((a, b) => b.sim - a.sim)
     .slice(0, limit);
@@ -88,8 +110,10 @@ export function claimVectors(): { path: string; name: string; title: string; cre
 
 /** 전문 + 의미 검색을 순위 융합(RRF) */
 export async function search(q: string, opts: { types?: string[]; limit?: number } = {}): Promise<Hit[]> {
-  const limit = opts.limit || 20;
-  const [a, b] = [keyword(q, opts.types, limit * 2), await semantic(q, opts.types, limit * 2)];
+  const clean = String(q ?? '').trim();
+  if (!clean) return [];
+  const limit = Math.max(1, Math.min(100, Math.floor(Number(opts.limit) || 20)));
+  const [a, b] = [keyword(clean, opts.types, limit * 2), await semantic(clean, opts.types, limit * 2)];
   const m = new Map<string, Hit>();
   for (const h of [...a, ...b]) {
     const e = m.get(h.path);
@@ -145,9 +169,12 @@ export function neighborhood(path: string, depth = 2, max = 60) {
 }
 
 export function recent(types: string[], limit = 30, offset = 0) {
+  if (!types.length) return [];
+  const lim = Math.max(1, Math.min(200, Math.floor(Number(limit) || 30)));
+  const off = Math.max(0, Math.floor(Number(offset) || 0));
   return idx()
     .prepare(`SELECT ${COLS} FROM docs d WHERE d.type IN (${types.map(() => '?').join(',')}) ORDER BY d.created DESC LIMIT ? OFFSET ?`)
-    .all(...types, limit, offset) as any[];
+    .all(...types, lim, off) as any[];
 }
 
 export function topics() {
@@ -163,11 +190,13 @@ export function stats() {
 
 /** 최근 수집: 출처 노트가 있으면 출처 노트, 없으면(보관만·처리 전) 원문 */
 export function recentCaptures(limit = 30, offset = 0) {
+  const lim = Math.max(1, Math.min(200, Math.floor(Number(limit) || 30)));
+  const off = Math.max(0, Math.floor(Number(offset) || 0));
   return idx()
     .prepare(
       `SELECT ${COLS} FROM docs d WHERE d.type = 'source'
        OR (d.type = 'raw' AND NOT EXISTS (SELECT 1 FROM docs s WHERE s.type = 'source' AND s.name || '.raw' = d.name))
        ORDER BY d.created DESC LIMIT ? OFFSET ?`,
     )
-    .all(limit, offset) as any[];
+    .all(lim, off) as any[];
 }

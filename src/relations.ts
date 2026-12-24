@@ -52,17 +52,32 @@ const location = (id: string) => {
   if (!ID_RE.test(id)) throw new Error('잘못된 ID');
   return path.join(relationDir(), `${id}.json`);
 };
+const isRelationCandidate = (x: unknown): x is RelationCandidate =>
+  !!x &&
+  typeof x === 'object' &&
+  !Array.isArray(x) &&
+  typeof (x as RelationCandidate).id === 'string' &&
+  typeof (x as RelationCandidate).from === 'string' &&
+  typeof (x as RelationCandidate).to === 'string' &&
+  typeof (x as RelationCandidate).type === 'string' &&
+  typeof (x as RelationCandidate).quote === 'string' &&
+  typeof (x as RelationCandidate).source_id === 'string' &&
+  typeof (x as RelationCandidate).status === 'string' &&
+  typeof (x as RelationCandidate).created_at === 'string';
 const all = (): RelationCandidate[] => {
   ensureDir(relationDir());
   return fs
     .readdirSync(relationDir())
     .filter((f) => ID_RE.test(f.replace(/\.json$/, '')) && f.endsWith('.json'))
-    .map((f) => readJson<RelationCandidate | null>(path.join(relationDir(), f), null))
-    .filter((x): x is RelationCandidate => !!x);
+    .map((f) => readJson<unknown>(path.join(relationDir(), f), null))
+    .filter(isRelationCandidate);
 };
 
 export const listRelationCandidates = (status?: string) => all().filter((x) => !status || x.status === status).sort((a, b) => b.created_at.localeCompare(a.created_at));
-export const getRelationCandidate = (id: string) => readJson<RelationCandidate | null>(location(id), null);
+export const getRelationCandidate = (id: string): RelationCandidate | null => {
+  const c = readJson<unknown>(location(id), null);
+  return isRelationCandidate(c) ? c : null;
+};
 
 // ---------------- 노트·원문 읽기 ----------------
 const MIN_QUOTE = 8;

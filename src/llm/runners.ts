@@ -65,11 +65,13 @@ const ollama = (model: string) => async (prompt: string, minTimeoutMs = 0) => {
   const r = await fetch(`${config.ollama.url}/api/chat`, {
     method: 'POST',
     body: JSON.stringify({ model, stream: false, format: 'json', think: false, messages: [{ role: 'user', content: `${prompt}\n\n${HEAD}` }] }),
-    signal: minTimeoutMs ? AbortSignal.timeout(minTimeoutMs) : undefined,
+    signal: AbortSignal.timeout(Math.max(config.agy.timeoutMs, minTimeoutMs)),
   });
   if (r.status === 404) throw new UnavailableError(`ollama: 모델 ${model} 없음 (ollama pull ${model})`);
   if (!r.ok) throw new Error(`ollama ${r.status}`);
-  return ((await r.json()) as any).message.content;
+  const j: any = await r.json();
+  if (typeof j?.message?.content !== 'string') throw new Error('ollama 응답 형식 오류');
+  return j.message.content;
 };
 
 export type ProviderTool = 'agy' | 'claude' | 'ollama';
@@ -163,7 +165,8 @@ export async function embed(texts: string[], timeoutMs?: number): Promise<number
       return null;
     }
     if (!r.ok) return null;
-    return ((await r.json()) as any).embeddings;
+    const embs = ((await r.json()) as any)?.embeddings;
+    return Array.isArray(embs) && embs.length === texts.length && embs.every((v: unknown) => Array.isArray(v) && v.length > 0) ? embs : null;
   } catch {
     return null;
   }

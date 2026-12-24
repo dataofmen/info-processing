@@ -109,6 +109,7 @@ export async function runReflect() {
       const refs = (t.refs || []).filter((n) => validSources.has(n.source));
       if (!existing && notes.length + refs.length < 2) continue;
       const name = existing?.name || slugify(t.title);
+      if (!name) continue;
       const noteLines = existing ? section(existing.body, '노트') : [];
       const refLines = existing ? section(existing.body, '참고 자료') : [];
       const have = new Set([...noteLines, ...refLines].map(linkName));

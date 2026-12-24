@@ -81,6 +81,22 @@ export const safeHref = (href: unknown) => {
   return /^(https?|mailto)$/i.test(scheme);
 };
 
+const isHttpHref = (u: unknown): boolean => typeof u === 'string' && /^https?:\/\//i.test(u.trim()) && safeHref(u);
+
+function safeAssetHref(rel: unknown): string | null {
+  if (typeof rel !== 'string') return null;
+  const trimmed = rel.trim();
+  if (!trimmed || trimmed.includes('\0')) return null;
+  const segs = trimmed.split(/[\\/]/);
+  if (!segs.length || segs.some((s) => !s || s === '.' || s === '..' || s.startsWith('.'))) return null;
+  return `/assets/${segs.map(enc).join('/')}`;
+}
+
+function parsePage(v: string | undefined): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.min(10_000, Math.floor(n)) : 0;
+}
+
 /**
  * 원문(PDF·트윗 텍스트)과 LLM 출력은 신뢰할 수 없다. 마크다운 안의 HTML은 글자 그대로 보이게 하고,
  * 위험한 스킴의 링크·이미지는 무력화한다(저장형 XSS 방지).
@@ -149,6 +165,7 @@ export function isSameOriginWrite(h: (name: string) => string | undefined): bool
 app.use('*', async (c, next) => {
   c.header('X-Frame-Options', 'DENY');
   c.header('Content-Security-Policy', "frame-ancestors 'none'");
+  c.header('X-Content-Type-Options', 'nosniff');
   if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && !isSameOriginWrite((n) => c.req.header(n))) {
     return c.text('forbidden: cross-site request', 403);
   }
@@ -170,11 +187,23 @@ app.use('/ops/relations/*', browserOnly);
 app.use('/ops/mcp-token/*', browserOnly);
 
 app.get('/assets/*', (c) => {
-  const rel = decodeURIComponent(c.req.path.slice('/assets/'.length));
-  const p = path.resolve(config.assetsDir, rel);
-  if (!p.startsWith(config.assetsDir) || !fs.existsSync(p)) return c.notFound();
-  const type = p.endsWith('.webp') ? 'image/webp' : p.endsWith('.gif') ? 'image/gif' : p.endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream';
-  return c.body(fs.readFileSync(p), 200, { 'content-type': type, 'cache-control': 'public, max-age=604800' });
+  let rel: string;
+  try {
+    rel = decodeURIComponent(c.req.path.slice('/assets/'.length));
+  } catch {
+    return c.text('bad request', 400);
+  }
+  if (!rel || rel.includes('\0')) return c.notFound();
+  const segs = rel.split(/[\\/]/);
+  if (!segs.length || segs.some((s) => !s || s === '.' || s === '..' || s.startsWith('.'))) return c.notFound();
+  const root = path.resolve(config.assetsDir);
+  const p = path.resolve(root, rel);
+  if (!p.startsWith(root + path.sep) || !fs.existsSync(root) || !fs.existsSync(p)) return c.notFound();
+  const realRoot = fs.realpathSync(root);
+  const realP = fs.realpathSync(p);
+  if (!realP.startsWith(realRoot + path.sep) || !fs.statSync(realP).isFile()) return c.notFound();
+  const type = realP.endsWith('.webp') ? 'image/webp' : realP.endsWith('.gif') ? 'image/gif' : realP.endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream';
+  return c.body(fs.readFileSync(realP), 200, { 'content-type': type, 'cache-control': 'public, max-age=604800', 'x-content-type-options': 'nosniff' });
 });
 
 app.get('/', (c) => {
@@ -211,10 +240,18 @@ const done = (c: any, msg: string, sub: string, status = 200) =>
 const resultMessage = (r: Q.EnqueueResult) =>
   r.duplicate ? (r.promoted ? '이미 있음 → 깊게로 올렸습니다' : `이미 저장됨 (${Q.statusLabel(r.item.status)})`) : '대기열에 넣었습니다. 파이프라인이 곧 처리합니다.';
 
-app.post('/capture', async (c) => {
+const captureFormLimit = bodyLimit({
+  maxSize: 64 * 1024,
+  onError: (c) => done(c, '요청 본문이 너무 큽니다(최대 64KB)', '', 413),
+});
+
+app.post('/capture', captureFormLimit, async (c) => {
   const f = await c.req.parseBody();
+  const url = typeof f.url === 'string' ? f.url.trim() : '';
+  if (!url) return done(c, '수집할 수 없는 주소입니다', 'URL을 입력해 주세요', 400);
+  const memo = typeof f.memo === 'string' ? f.memo.trim() || undefined : undefined;
   try {
-    const r = Q.enqueue({ url: String(f.url), memo: String(f.memo || '') || undefined, forceDeep: !!f.deep, origin: 'web' });
+    const r = Q.enqueue({ url, memo, forceDeep: !!f.deep, origin: 'web' });
     return done(c, resultMessage(r), r.item.url);
   } catch (e: any) {
     if (e instanceof BlockedUrlError) return done(c, '수집할 수 없는 주소입니다', e.message, 400);
@@ -330,7 +367,7 @@ app.get('/search', async (c) => {
 });
 
 function listPage(c: any, title: string, active: string, types: string[], intro = '') {
-  const page = Math.max(0, Number(c.req.query('p') || 0));
+  const page = parsePage(c.req.query('p'));
   const rows = S.recent(types, 50, page * 50);
   const body = `<h1 class="h">${esc(title)}</h1>${intro}<ul class="list">${rows.map((r: any) => itemRow(r)).join('') || '<p class="muted">없습니다.</p>'}</ul>
 <div class="pager">${page ? `<a href="?p=${page - 1}">← 이전</a>` : ''}${rows.length === 50 ? `<a href="?p=${page + 1}">다음 →</a>` : ''}</div>`;
@@ -338,7 +375,7 @@ function listPage(c: any, title: string, active: string, types: string[], intro 
 }
 
 app.get('/sources', (c) => {
-  const page = Math.max(0, Number(c.req.query('p') || 0));
+  const page = parsePage(c.req.query('p'));
   const rows = S.recentCaptures(50, page * 50);
   const body = `<h1 class="h">출처</h1><p class="muted">깊게·가볍게 등급은 출처 노트로, 보관만 등급과 처리 전 항목은 원문으로 보입니다.</p><ul class="list">${rows.map((r: any) => itemRow(r)).join('') || '<p class="muted">없습니다.</p>'}</ul>
 <div class="pager">${page ? `<a href="?p=${page - 1}">← 이전</a>` : ''}${rows.length === 50 ? `<a href="?p=${page + 1}">다음 →</a>` : ''}</div>`;
@@ -392,7 +429,7 @@ app.get('/n/:name', (c) => {
   const out = S.outlinks(d.path);
   const qItem = d.type === 'source' || d.type === 'raw' ? Q.get(String(fm.id || '')) : null;
   const meta = [
-    fm.source && `<a href="${esc(fm.source)}" target="_blank" rel="noopener">원문 링크 ↗</a>`,
+    isHttpHref(fm.source) && `<a href="${esc(String(fm.source).trim())}" target="_blank" rel="noopener noreferrer">원문 링크 ↗</a>`,
     fm.author && `작성자 ${esc(fm.author)}`,
     fm.platform && esc(fm.platform),
     fm.published && `게시 ${date(fm.published)}`,
@@ -403,9 +440,10 @@ app.get('/n/:name', (c) => {
   ]
     .filter(Boolean)
     .join(' · ');
-  const tags = (d.tags || []).map((t: string) => `<a class="tag" href="/search?q=${enc(t)}">#${esc(t)}</a>`).join('');
+  const tags = (Array.isArray(d.tags) ? d.tags : []).map((t: string) => `<a class="tag" href="/search?q=${enc(t)}">#${esc(t)}</a>`).join('');
   const promote = qItem && qItem.tier !== 'deep' ? `<form method="post" action="/promote/${enc(qItem.id)}" class="inline"><button class="ghost">깊게로 올리기</button></form>` : '';
-  const pdf = fm.pdf ? `<p><a href="/assets/${esc(fm.pdf)}" target="_blank">PDF 원본 열기</a></p>` : '';
+  const pdfHref = safeAssetHref(fm.pdf);
+  const pdf = pdfHref ? `<p><a href="${pdfHref}" target="_blank" rel="noopener noreferrer">PDF 원본 열기</a></p>` : '';
   const body = `<div class="doc">
 <article>
   <div class="dm">${badge(d.type)}${tierBadge(fm.tier)} ${meta}</div>
@@ -422,13 +460,18 @@ app.get('/n/:name', (c) => {
 });
 
 app.get('/api/graph/*', (c) => {
-  const p = decodeURIComponent(c.req.path.slice('/api/graph/'.length));
+  let p: string;
+  try {
+    p = decodeURIComponent(c.req.path.slice('/api/graph/'.length));
+  } catch {
+    return c.json({ ok: false, error: '잘못된 경로 인코딩' }, 400, { 'cache-control': 'no-store' });
+  }
   const g = S.neighborhood(p, 2, 50);
   return c.json({ center: p, nodes: g.nodes.map((n: any) => ({ id: n.path, name: n.name, type: n.type, title: n.title })), edges: g.edges });
 });
 
 
-app.post('/ops/mcp-token/set', async (c) => {
+app.post('/ops/mcp-token/set', captureApiLimit, async (c) => {
   // JSON 요청만 받는다: 다른 사이트는 사전 확인(CORS) 없이 application/json을 보낼 수 없다(이중 방어)
   if (!/^application\/json\b/i.test(c.req.header('content-type') || '')) return c.json({ ok: false, error: 'json only' }, 415);
   const body = await c.req.json().catch(() => ({}));
@@ -439,7 +482,16 @@ app.post('/ops/mcp-token/set', async (c) => {
   const setAt = new Date().toISOString();
   const put = (text: string, key: string, value: string) =>
     new RegExp(`^${key}=.*$`, 'm').test(text) ? text.replace(new RegExp(`^${key}=.*$`, 'm'), `${key}=${value}`) : `${text.replace(/\s*$/, '')}\n${key}=${value}\n`;
-  fs.writeFileSync(envPath, put(put(current, 'MCP_TOKEN', token), 'MCP_TOKEN_SET_AT', setAt), { mode: 0o600 });
+  ensureDir(path.dirname(envPath));
+  const tmp = `${envPath}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
+  try {
+    fs.writeFileSync(tmp, put(put(current, 'MCP_TOKEN', token), 'MCP_TOKEN_SET_AT', setAt), { mode: 0o600 });
+    fs.chmodSync(tmp, 0o600);
+    fs.renameSync(tmp, envPath);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
   config.mcpToken = token;
   config.mcpTokenSetAt = setAt;
   return c.json({ ok: true }, 200, { 'cache-control': 'no-store' });
@@ -580,7 +632,7 @@ app.get('/ops', async (c) => {
       return `<section><h2>${Q.statusLabel(g)} <small>${counts[g]}</small></h2><ul class="list">${rows
         .map((i) => `<li class="row"><div class="rt"><span class="badge st-${g}">${Q.statusLabel(g)}</span>${tierBadge(i.tier)} <span class="ttl">${esc(i.title || i.url)}</span></div>
 <div class="rm">${esc(i.platform)} · ${esc(i.origin)} · ${date(i.created_at)} ${esc(i.created_at.slice(11, 16))}${i.error ? ` · <span class="warn">${esc(i.error.slice(0, 160))}</span>` : ''}</div>
-<div class="rm"><a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.url.slice(0, 80))}</a></div></li>`)
+<div class="rm">${isHttpHref(i.url) ? `<a href="${esc(i.url.trim())}" target="_blank" rel="noopener noreferrer">${esc(i.url.slice(0, 80))}</a>` : esc(i.url.slice(0, 80))}</div></li>`)
         .join('')}</ul></section>`;
     })
     .join('');

@@ -57,9 +57,14 @@ export function ensureDir(p: string) {
 
 export function writeFile(p: string, content: string) {
   ensureDir(path.dirname(p));
-  const tmp = `${p}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, content);
-  fs.renameSync(tmp, p);
+  const tmp = `${p}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmp, content);
+    fs.renameSync(tmp, p);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
 }
 
 export function readJson<T>(p: string, fallback: T): T {
