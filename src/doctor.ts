@@ -45,6 +45,7 @@ function secrets(): Check[] {
         : { level: 'ok', name: 'MCP_TOKEN 교체', detail: Number.isNaN(days) ? '생성일 기록 없음(다음 교체부터 기록)' : `${Math.floor(days)}일 전 생성` },
     );
   }
+  if (!config.mcpCapture) out.push({ level: 'ok', name: 'MCP 수집', detail: 'MCP_CAPTURE=0 — capture_url 거부(텔레그램·단축어·웹 수집은 동작)' });
   if (config.mcpPathToken) out.push({ level: 'warn', name: '주소 토큰', detail: 'MCP_PATH_TOKEN=1 — /mcp/<토큰> 주소도 받는다', fix: '헤더를 보내지 못하는 커넥터가 없으면 .env에서 지운다' });
   return out;
 }

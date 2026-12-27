@@ -31,6 +31,8 @@ export const config = {
   mcpTokenSetAt: env.MCP_TOKEN_SET_AT || '',
   /** 1이면 주소 끝 토큰(/mcp/<token>)도 받는다. 기본은 끔: 주소에 든 토큰은 기록·화면에 남기 쉽다. 헤더를 못 보내는 커넥터만 켠다 */
   mcpPathToken: env.MCP_PATH_TOKEN === '1',
+  /** 0이면 MCP capture_url이 대기열에 넣지 않고 거부한다(AI의 자동 수집 차단). 사람이 쓰는 텔레그램·단축어·웹 수집은 그대로다 */
+  mcpCapture: env.MCP_CAPTURE !== '0',
   mcpPublicUrl: env.MCP_PUBLIC_URL || '',
   /** 알림에 넣을 웹 UI 주소(예: https://<기기>.ts.net:4321). tailnet 안에서만 열린다. 비면 알림에 링크를 넣지 않는다 */
   webUrl: /^https?:\/\//.test(env.WEB_URL || '') ? (env.WEB_URL as string).replace(/\/+$/, '') : '',

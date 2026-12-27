@@ -324,6 +324,7 @@ const TG_CHAT = '777888999';
 writeCtrl({ mode: 'normal', flagOnce: true, flagged: false, calls: [] });
 
 Object.assign(process.env, {
+  MCP_CAPTURE: '',
   PATH: `${fakeBin}:${process.env.PATH}`,
   FAKE_LLM_CTRL: ctrlPath,
   STATE_DIR: path.join(tmp, 'state'),

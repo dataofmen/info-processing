@@ -24,6 +24,8 @@ const GUIDE = `개인 지식 저장소(knowledge). 공개 웹 글·PDF를 원문
 답할 때는 노트 이름과 원문 URL을 근거로 함께 밝힌다. 원자 노트와 해설 노트는 AI가 쓴 것이므로 중요한 주장은 원문으로 확인한다.
 수집: 사용자가 URL을 주며 저장·수집·클리핑을 요청하면 capture_url을 호출한다. URL 말고 덧붙인 말은 memo로, "깊게"·"!"·"자세히"는 deep=true로 넘긴다. 공개 웹 글·PDF만 받는다.`;
 
+const CAPTURE_OFF = 'MCP 수집이 꺼져 있습니다(MCP_CAPTURE=0). 저장하지 않았습니다. 다시 시도하거나 다른 경로로 넣지 마세요. 필요한 글은 사용자가 텔레그램·단축어·웹 UI로 직접 넣습니다.';
+
 /** search·list_recent에서 고를 수 있는 문서 종류 */
 export const DOC_TYPES = ['topic', 'claim', 'explainer', 'source', 'raw'] as const;
 
@@ -31,7 +33,7 @@ export const DOC_TYPES = ['topic', 'claim', 'explainer', 'source', 'raw'] as con
 export const TOOL_NAMES = ['search', 'get_note', 'get_source', 'list_topics', 'get_backlinks', 'list_recent', 'capture_url', 'promote', 'propose_conversation_knowledge', 'list_knowledge_candidates', 'get_knowledge_candidate', 'status'] as const;
 
 export function buildServer() {
-  const s = new McpServer({ name: 'info-knowledge', version: '0.1.0' }, { instructions: GUIDE });
+  const s = new McpServer({ name: 'info-knowledge', version: '0.1.0' }, { instructions: config.mcpCapture ? GUIDE : `${GUIDE}\n지금은 ${CAPTURE_OFF}` });
 
   s.registerTool(
     'search',
@@ -84,6 +86,10 @@ export function buildServer() {
     'capture_url',
     { annotations: WRITE, description: 'URL을 수집 대기열에 넣는다(맥미니 파이프라인이 처리). deep=true면 깊게 증류', inputSchema: { url: z.string().url(), memo: z.string().max(4000).optional(), deep: z.boolean().optional() } },
     async ({ url, memo, deep }) => {
+      if (!config.mcpCapture) {
+        log('MCP capture_url 거부(MCP_CAPTURE=0)');
+        return { ...text(CAPTURE_OFF), isError: true };
+      }
       const r = Q.enqueue({ url, memo, forceDeep: deep, origin: 'mcp' });
       return text(r.duplicate ? (r.promoted ? `이미 있음 → 깊게로 올림: ${r.item.id}` : `이미 저장됨: ${r.item.id} (${r.item.status})`) : `대기열 추가: ${r.item.id}`);
     },
