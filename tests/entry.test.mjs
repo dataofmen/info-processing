@@ -212,6 +212,37 @@ test('MCP over HTTP accepts the Bearer header; the path token only when MCP_PATH
   }
 });
 
+test('MCP_CAPTURE=0 refuses capture_url without enqueueing; the human web entry still works', async () => {
+  config.mcpToken = 'e'.repeat(48);
+  const capture = async (url) => {
+    const r = await fetch(`http://127.0.0.1:${config.mcpPort}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${'e'.repeat(48)}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'capture_url', arguments: { url } } }),
+    });
+    return (await r.json()).result;
+  };
+  const queued = () => (fs.existsSync(config.queueDir) ? fs.readdirSync(config.queueDir).length : 0);
+  try {
+    assert.equal(config.mcpCapture, true, 'on by default');
+    config.mcpCapture = false;
+    const before = queued();
+    const off = await capture('https://example.com/mcp-capture-off');
+    assert.equal(off.isError, true);
+    assert.match(off.content[0].text, /MCP_CAPTURE=0/);
+    assert.equal(queued(), before, 'nothing is enqueued');
+    const web = await app.request('/api/capture', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: 'https://example.com/human-capture' }) });
+    assert.equal((await web.json()).ok, true);
+    assert.equal(queued(), before + 1);
+    config.mcpCapture = true;
+    assert.ok(!(await capture('https://example.com/mcp-capture-on')).isError);
+    assert.equal(queued(), before + 2);
+  } finally {
+    config.mcpCapture = true;
+    config.mcpToken = '';
+  }
+});
+
 test('MCP exposes no approval tool: AI callers can propose but never approve', async () => {
   config.mcpToken = 'd'.repeat(48);
   try {
