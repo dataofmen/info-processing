@@ -24,6 +24,7 @@ const tg = http.createServer((req, res) => {
 await new Promise((r) => tg.listen(0, '127.0.0.1', r));
 
 Object.assign(process.env, {
+  MCP_CAPTURE: '',
   STATE_DIR: path.join(tmp, 'state'),
   KNOWLEDGE_DIR: path.join(tmp, 'knowledge'),
   ASSETS_DIR: path.join(tmp, 'assets'),
