@@ -296,7 +296,7 @@ test('a text whose raw was deleted is captured under a new id while its notes re
   gitCommit(K, 'seed');
   Q.save({ ...Q.get(id), status: 'done' });
   git('rm', '-q', Q.get(id).raw); // 사람이 원문만 지웠다
-  git('commit', '-qm', 'drop raw');
+  gitCommit(K, 'drop raw');
   const tree = git('ls-tree', '-r', 'HEAD', 'notes', 'topics').split('\n');
 
   const r = Q.enqueue({ url: Q.get(id).url, memo: '다시', origin: 'cli' });
