@@ -10,7 +10,8 @@ import { config } from './config.ts';
 import * as Q from './queue.ts';
 import * as S from './query.ts';
 import * as C from './conversation-knowledge.ts';
-import { log } from './util.ts';
+import { listenFailure, log } from './util.ts';
+import { notify } from './notify.ts';
 
 const text = (v: unknown) => ({ content: [{ type: 'text' as const, text: typeof v === 'string' ? v : JSON.stringify(v, null, 2) }] });
 
@@ -27,7 +28,12 @@ const GUIDE = `개인 지식 저장소(knowledge). 공개 웹 글·PDF를 원문
 const CAPTURE_OFF = 'MCP 수집이 꺼져 있습니다(MCP_CAPTURE=0). 저장하지 않았습니다. 다시 시도하거나 다른 경로로 넣지 마세요. 필요한 글은 사용자가 텔레그램·단축어·웹 UI로 직접 넣습니다.';
 
 /** search·list_recent에서 고를 수 있는 문서 종류 */
-export const DOC_TYPES = ['topic', 'claim', 'explainer', 'source', 'raw'] as const;
+export const DOC_TYPES = ['topic', 'claim', 'explainer', 'source', 'conversation', 'raw'] as const;
+
+/** get_note·get_source가 한 번에 돌려주는 본문 글자 수의 기본값. 넘으면 truncated·next_offset으로 알린다 */
+const BODY_CHARS = 30_000;
+const partArgs = { offset: z.number().int().min(0).optional(), max_chars: z.number().int().min(1).max(200_000).optional() };
+const PART_NOTE = `본문은 한 번에 기본 ${BODY_CHARS.toLocaleString('en-US')}자까지만 준다(max_chars로 200,000자까지). truncated가 true면 뒤가 더 있으니 next_offset 값을 offset에 넣어 이어 읽는다. 전체 길이는 total_chars`;
 
 /** MCP로 내보내는 도구 전부. 운영 화면 표시와 테스트가 이 목록을 쓴다 */
 export const TOOL_NAMES = ['search', 'get_note', 'get_source', 'list_topics', 'get_backlinks', 'list_recent', 'capture_url', 'promote', 'propose_conversation_knowledge', 'list_knowledge_candidates', 'get_knowledge_candidate', 'status'] as const;
@@ -38,29 +44,34 @@ export function buildServer() {
   s.registerTool(
     'search',
     { annotations: READ,
-      description: '지식 저장소 검색(전문 + 의미 검색 융합). 한국어·영어 모두 가능. types로 좁히기: topic, claim, explainer(해설 노트), source, raw',
+      description: '지식 저장소 검색(전문 + 의미 검색 융합). 한국어·영어 모두 가능. types로 좁히기: topic, claim, explainer(해설 노트), source, conversation(사용자가 승인한 대화 지식), raw. 결과의 relevance가 모두 "낮음"이면 저장소에 그 주제가 없을 가능성이 크다(sim은 질문과의 의미 유사도). 의미 검색을 쓰지 못했으면 결과 뒤에 안내가 붙는다',
       inputSchema: { query: z.string().max(1000), types: z.array(z.enum(DOC_TYPES)).optional(), limit: z.number().int().min(1).max(50).optional() },
     },
-    async ({ query, types, limit }) => text(await S.search(query, { types, limit })),
+    async ({ query, types, limit }) => {
+      const { hits, notice } = await S.searchWithNotice(query, { types, limit });
+      const r = text(hits);
+      if (notice) r.content.push(...text(`안내: ${notice}`).content); // 첫 항목의 JSON 배열 형식은 그대로 둔다
+      return r;
+    },
   );
 
   s.registerTool(
     'get_note',
-    { annotations: READ, description: '노트·주제·출처 노트·해설 노트 본문을 이름 또는 경로로 가져온다. 역링크와 나가는 링크 포함. 해설 노트의 이름은 "<출처 id>.explainer"', inputSchema: { name: z.string().min(1).max(500) } },
-    async ({ name }) => {
+    { annotations: READ, description: '노트·주제·출처 노트·해설 노트 본문을 이름 또는 경로로 가져온다. 역링크와 나가는 링크 포함. 해설 노트의 이름은 "<출처 id>.explainer". ' + PART_NOTE, inputSchema: { name: z.string().min(1).max(500), ...partArgs } },
+    async ({ name, offset, max_chars }) => {
       const d = S.getDoc(name);
       if (!d) return text(`없음: ${name}`);
-      return text({ path: d.path, type: d.type, title: d.title, frontmatter: d.data, body: d.body, backlinks: S.backlinks(d.path).map((b) => b.name), outlinks: S.outlinks(d.path).map((b) => b.name) });
+      return text({ path: d.path, type: d.type, title: d.title, frontmatter: d.data, ...S.bodyPart(d.body, offset, max_chars || BODY_CHARS), backlinks: S.backlinks(d.path).map((b) => b.name), outlinks: S.outlinks(d.path).map((b) => b.name) });
     },
   );
 
   s.registerTool(
     'get_source',
-    { annotations: READ, description: '원문(raw)을 가져온다. 출처 노트 id(예: 20260929-x-ab12cd34) 또는 경로', inputSchema: { id: z.string().min(1).max(500), max_chars: z.number().int().min(1).max(200_000).optional() } },
-    async ({ id, max_chars }) => {
+    { annotations: READ, description: '원문(raw)을 가져온다. 출처 노트 id(예: 20260929-x-ab12cd34) 또는 경로. ' + PART_NOTE, inputSchema: { id: z.string().min(1).max(500), ...partArgs } },
+    async ({ id, offset, max_chars }) => {
       const d = S.getDoc(id.endsWith('.raw') ? id : `${id}.raw`) || S.getDoc(id);
       if (!d) return text(`없음: ${id}`);
-      return text({ path: d.path, frontmatter: d.data, body: d.body.slice(0, max_chars || 30000) });
+      return text({ path: d.path, frontmatter: d.data, ...S.bodyPart(d.body, offset, max_chars || BODY_CHARS) });
     },
   );
 
@@ -77,7 +88,7 @@ export function buildServer() {
 
   s.registerTool(
     'list_recent',
-    { annotations: READ, description: '최근 수집·증류된 항목. type: source(기본) · claim · explainer(해설 노트) · topic · raw', inputSchema: { type: z.enum(DOC_TYPES).optional(), limit: z.number().int().min(1).max(100).optional() } },
+    { annotations: READ, description: '최근 수집·증류된 항목. type: source(기본) · claim · explainer(해설 노트) · topic · conversation(승인한 대화 지식) · raw', inputSchema: { type: z.enum(DOC_TYPES).optional(), limit: z.number().int().min(1).max(100).optional() } },
     async ({ type, limit }) => text(S.recent([type || 'source'], limit || 20)),
   );
 
@@ -91,7 +102,8 @@ export function buildServer() {
         return { ...text(CAPTURE_OFF), isError: true };
       }
       const r = Q.enqueue({ url, memo, forceDeep: deep, origin: 'mcp' });
-      return text(r.duplicate ? (r.promoted ? `이미 있음 → 깊게로 올림: ${r.item.id}` : `이미 저장됨: ${r.item.id} (${r.item.status})`) : `대기열 추가: ${r.item.id}`);
+      const what = r.promoted ? `이미 있음 → 깊게로 올림: ${r.item.id}` : r.duplicate ? `이미 저장됨: ${r.item.id} (${Q.statusLabel(r.item.status)})` : r.requeued ? `다시 수집합니다: ${r.item.id}` : `대기열 추가: ${r.item.id}`;
+      return text([what, Q.memoNote(r)].filter(Boolean).join('. '));
     },
   );
 
@@ -124,7 +136,7 @@ export function buildServer() {
   // 승인·거절 도구는 두지 않는다. 승인은 사람이 tailnet 전용 웹 UI(/ops/candidates)에서만 한다.
   // MCP를 부르는 쪽은 AI이고, 읽은 웹페이지의 프롬프트 인젝션으로 스스로 제안하고 스스로 승인할 수 있기 때문이다.
 
-  s.registerTool('status', { annotations: READ, description: '파이프라인 상태(대기열, 색인의 종류별 문서 수: topic·claim·explainer·source·raw)', inputSchema: {} }, async () => text({ queue: Q.counts(), index: S.stats() }));
+  s.registerTool('status', { annotations: READ, description: '파이프라인 상태(대기열, 색인의 종류별 문서 수: topic·claim·explainer·source·conversation·raw)', inputSchema: {} }, async () => text({ queue: Q.counts(), index: S.stats() }));
 
   return s;
 }
@@ -199,7 +211,12 @@ export function mcpHttp() {
   });
   app.all('*', (c) => c.text('not found', 404));
   if (!config.mcpToken) log('⚠️ MCP_TOKEN 없음 → MCP(HTTP)는 모든 요청을 거부합니다. 웹 UI 운영 화면에서 토큰을 만드세요.');
-  const server = serve({ fetch: app.fetch, hostname: config.host, port: config.mcpPort });
-  log(`MCP(HTTP) http://${config.host}:${config.mcpPort}/mcp`);
+  const server = serve({ fetch: app.fetch, hostname: config.host, port: config.mcpPort }, () => log(`MCP(HTTP) http://${config.host}:${config.mcpPort}/mcp`));
+  // MCP를 열지 못해도 웹 UI와 일정은 계속 돈다
+  server.on('error', (e: NodeJS.ErrnoException) => {
+    const why = listenFailure('MCP', config.mcpPort, 'MCP_PORT', e);
+    log(why);
+    if (!server.listening) void notify(`⚠️ AI 연결(MCP)을 열지 못했습니다. 웹 UI와 수집·일정은 계속 돕니다.\n${why}`);
+  });
   return server;
 }

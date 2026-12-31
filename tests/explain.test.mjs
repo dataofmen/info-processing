@@ -45,6 +45,7 @@ Object.assign(process.env, {
   // 검수는 쓴 모델과 다른 모델이어야 한다. 가짜 서버 하나가 모델 이름만 다른 요청을 모두 받는다
   LLM_REVIEW_ORDER: 'ollama:reviewer',
   REVIEW_ON_DISTILL: '0', // 검수는 전용 테스트에서만 켠다
+  POLISH_ON_DISTILL: '0',
   EXPLAIN_TIERS: '',
   EXPLAIN_PER_RUN: '',
   MCP_TOKEN: '',
@@ -185,7 +186,7 @@ test('model output is cleaned before it becomes a note: no list marks, no wikili
   // 。로 끝난 표시 없는 문장이 뒤의 (추정) 문장에 묻어 검수를 건너뛰지 않는다
   const mixed = E.normalizeExplained(explained({ concepts: [{ term: '수율', text: '이 방법은 수율을 크게 늘린다。 그래서 결과가 설명될 수 있다(추정).' }] }));
   assert.ok(E.reviewSentences(mixed).includes('수율: 이 방법은 수율을 크게 늘린다。'));
-  assert.equal(E.cutSentences(mixed, new Set([4])).concepts[0].text, '그래서 결과가 설명될 수 있다(추정).', 'the unmarked sentence can be cut, the marked one stays');
+  assert.deepEqual(E.cutSentences(mixed, new Set([4])).concepts, [], 'an explanation that lost its opening sentence no longer says what the term is, so it goes too');
 });
 
 let deepId, deepClaim;
@@ -206,7 +207,7 @@ test('distilling a deep source also writes an explainer, linked both ways with t
     { type: ex.data.type, title: ex.data.title, sources: ex.data.sources, source: ex.data.source, raw: ex.data.raw, claims: ex.data.claims, topics: ex.data.topics, tags: ex.data.tags, processed_by: ex.data.processed_by, reflected: ex.data.reflected, explain: ex.data.explain },
     { type: 'explainer', title: '해설: 글 1', sources: [deepId], source: `https://example.com/${deepId}`, raw: `raw/2026/12/${deepId}.raw.md`, claims: [deepClaim], topics: undefined, tags: ['llm-평가'], processed_by: 'ollama', reflected: false, explain: 1 },
   );
-  assert.ok(inOrder(ex.body, ['# 해설: 글 1', '## 한눈에 보기', '## 글의 흐름', '## 핵심 개념', '## 근거와 사례', '## 시사점', '## 출처', '## 원자 노트', '## 원문']), 'sections come in a fixed order');
+  assert.ok(inOrder(ex.body, ['# 해설: 글 1', '## 한눈에 보기', '## 핵심 개념', '## 글의 흐름', '## 근거와 사례', '## 시사점', '## 출처', '## 원자 노트', '## 원문']), 'sections come in a fixed order');
   assert.ok(ex.body.includes('1. **출력 100개 읽기** — 자동 채점기를') && ex.body.includes('- **실패 유형** — 출력이 틀리는'));
   assert.ok(ex.body.includes(`> ${GOOD}\n\n— 분류가 먼저인 이유를`), 'a real passage is kept with its gloss');
   assert.ok(!ex.body.includes('지어낸 인용') && !ex.body.includes('노트에 남지 않는다'), 'a passage that is not in the raw text is dropped');

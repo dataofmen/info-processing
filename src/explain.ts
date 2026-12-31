@@ -3,7 +3,7 @@
  * 원자 노트가 "따로 떼어 다시 쓸 주장"이라면 해설 노트는 "이 글이 무엇을 어떤 순서로 말하는가"다.
  *
  * - 출처 하나에 해설 하나: `notes/explainers/<출처 id>.explainer.md`, `type: explainer`.
- * - 본문은 두 부분이다. 앞은 모델이 쓴 해설(한눈에 보기 → 글의 흐름 → 핵심 개념 → 근거와 사례 → 시사점),
+ * - 본문은 두 부분이다. 앞은 모델이 쓴 해설(한눈에 보기 → 핵심 개념 → 글의 흐름 → 근거와 사례 → 시사점),
  *   뒤는 코드가 쓰는 연결(출처 → 원자 노트 → 주제 → 원문). 연결은 원자 노트·주제가 바뀔 때마다 다시 쓴다.
  * - `## 근거와 사례`의 인용은 코드가 원문과 대조한다. 해설자의 해석은 "(추정)"으로 표시한다.
  * - 출처 노트(`explainer` 속성 + `## 해설`)와 원자 노트(`출처:` 줄 끝)에서 해설로 가는 링크도 여기서 맞춘다.
@@ -16,6 +16,7 @@ import { config, kpath } from './config.ts';
 import { now, readDoc, stringifyDoc, wikiAlias, writeFile } from './util.ts';
 import { MAX_QUOTE, evidenceInRaw, evidenceQuotes, flat, polite, rawBody, safe, sectionText, type Quote } from './distill.ts';
 import { splitSentences } from './audit.ts';
+import { lintProse } from './writing.ts';
 
 export const EXPLAIN_VERSION = 1;
 
@@ -63,8 +64,8 @@ const line = (s: unknown) =>
   safe(flat(s))
     .replace(/^(?:[-*#>]+\s*|\d+[.)]\s+)+/, '')
     .trim();
-/** 굵게 쓸 짧은 이름(단계 이름·용어) */
-const label = (s: unknown) => line(s).replace(/[*_`]/g, '').replace(/[.。:：]+$/, '').slice(0, 40).trim();
+/** 굵게 쓸 짧은 이름(단계 이름·용어). 용어는 괄호 안의 원어가 잘리지 않게 넉넉히 둔다 */
+const label = (s: unknown, max = 40) => line(s).replace(/[*_`]/g, '').replace(/[.。:：]+$/, '').slice(0, max).trim();
 const GUESS = /\(추정\)\s*[.!?。]?$/;
 /** 줄거리(요약·흐름)는 원문이 말한 것만 쓰는 자리라 (추정) 표시를 받지 않는다. 떼어 내고 검수받게 한다 */
 const noGuess = (s: string) => s.replace(/\s*\(추정\)/g, '').trim();
@@ -86,7 +87,7 @@ export function normalizeExplained(v: any, caps: Caps = FIRST_CAPS): Explained {
       .filter((f) => f.text)
       .slice(0, caps.flow),
     concepts: arr(v?.concepts)
-      .map((c) => ({ term: label(c?.term), text: guessInside(line(c?.text)) }))
+      .map((c) => ({ term: label(c?.term, 80), text: guessInside(line(c?.text)) }))
       .filter((c) => c.term && c.text)
       .slice(0, caps.concepts),
     evidence: arr(v?.evidence)
@@ -108,6 +109,7 @@ export const explainedProse = (e: Explained): string[] => [...e.summary, ...e.fl
 export function lintExplained(e: Explained): string[] {
   const out: string[] = [];
   if (explainedProse(e).some(polite)) out.push('평서체(…다)로 쓸 것');
+  out.push(...lintProse(explainedProse(e)));
   if (e.summary.some((s) => s.length > 300)) out.push('summary는 한 항목에 한 문장(300자 이내)');
   if (e.flow.some((f) => f.text.length > 600)) out.push('flow의 text가 너무 김(600자 이내)');
   return out;
@@ -120,13 +122,15 @@ export function lintExplained(e: Explained): string[] {
  */
 function mapSentences(e: Explained, keep: (shown: string, n: number) => boolean): Explained {
   let n = 0;
-  const pass = (text: string, of = '') =>
-    text
+  const pass = (text: string, of = '') => {
+    const all = text
       // 。로 끝난 문장도 따로 본다(표시 없는 문장이 뒤의 (추정) 문장에 묻어 검수를 건너뛰지 않게)
       .split(/(?<=。)\s*/)
       .flatMap(splitSentences)
-      .filter((s) => GUESS.test(s) || keep(of ? `${of}: ${s}` : s, n++))
-      .join(' ');
+      .map((s) => ({ s, ok: GUESS.test(s) || keep(of ? `${of}: ${s}` : s, n++) }));
+    // 개념 풀이(of)는 첫 문장이 "무엇인가"다. 그 문장이 지워지면 남은 문장("이 원판 위에…")은 뜻이 통하지 않아 함께 뺀다
+    return of && !all[0]?.ok ? '' : all.filter((x) => x.ok).map((x) => x.s).join(' ');
+  };
   return {
     ...e,
     summary: e.summary.map((s) => pass(s)).filter(Boolean),
@@ -161,8 +165,9 @@ export function renderExplainer(title: string, e: Explained): string {
     `# 해설: ${safe(flat(title))}`,
     notices.map((l) => `> ${l}`).join('\n\n'),
     `## ${S.summary}\n${e.summary.map((s) => `- ${s}`).join('\n')}`,
-    e.flow.length && `## ${S.flow}\n${e.flow.map((f, i) => `${i + 1}. ${f.heading ? `**${f.heading}** — ` : ''}${f.text}`).join('\n')}`,
+    // 용어를 먼저 알아야 흐름이 읽힌다
     e.concepts.length && `## ${S.concepts}\n${e.concepts.map((c) => `- **${c.term}** — ${c.text}`).join('\n')}`,
+    e.flow.length && `## ${S.flow}\n${e.flow.map((f, i) => `${i + 1}. ${f.heading ? `**${f.heading}** — ` : ''}${f.text}`).join('\n')}`,
     quotes && `## ${S.evidence}\n${quotes}`,
     e.implications.length && `## ${S.implications}\n${e.implications.map((s) => `- ${s}`).join('\n')}`,
   ]

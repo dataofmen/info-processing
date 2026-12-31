@@ -37,6 +37,7 @@ Object.assign(process.env, {
   LLM_RELATE_ORDER: 'ollama',
   LLM_REDUCE_ORDER: 'ollama',
   REVIEW_ON_DISTILL: '0',
+  POLISH_ON_DISTILL: '0',
   EXPLAIN_TIERS: 'off', // 해설 노트는 tests/explain.test.mjs에서 본다
   MCP_TOKEN: '',
   TELEGRAM_BOT_TOKEN: '',

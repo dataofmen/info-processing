@@ -31,6 +31,26 @@ export type TelegramCallResult<T = unknown> = {
   retryAfter?: number;
 };
 
+/**
+ * temporary: 잠시 뒤 다시 하면 될 수 있는 실패(연결 끊김·5xx·429).
+ * maybeSent: 연결된 뒤에 끊겨 텔레그램이 요청을 이미 처리했을 수 있다.
+ */
+export class TelegramError extends Error {
+  temporary: boolean;
+  maybeSent: boolean;
+  retryAfter?: number;
+  constructor(message: string, opts: { temporary?: boolean; maybeSent?: boolean; retryAfter?: number } = {}) {
+    super(message);
+    this.temporary = !!opts.temporary;
+    this.maybeSent = !!opts.maybeSent;
+    this.retryAfter = opts.retryAfter;
+  }
+}
+
+/** 짧은 재시도 간격. maxWaitMs: 텔레그램이 이보다 오래 기다리라고 하면(retry_after) 기다리지 않고 포기한다. 단계가 잠금을 쥔 채 알림을 기다리기 때문이다 */
+export const telegramRetry = { sendDelaysMs: [1000, 3000], fileDelaysMs: [1000, 3000, 10_000], maxWaitMs: 30_000 };
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
 const FILE_PATH_RE = /^[A-Za-z0-9_./-]+$/;
 
 export function telegramCall<T = unknown>(
@@ -45,6 +65,8 @@ export function telegramCall<T = unknown>(
   const isHttps = u.protocol === 'https:';
   const mod = isHttps ? https : http;
   return new Promise((resolve, reject) => {
+    let connected = false;
+    const fail = (e: unknown) => reject(new TelegramError(safeErr(e, botToken), { temporary: true, maybeSent: connected }));
     const req = mod.request(
       u,
       {
@@ -56,7 +78,7 @@ export function telegramCall<T = unknown>(
       (res) => {
         const chunks: Buffer[] = [];
         res.on('data', (c) => chunks.push(c));
-        res.on('error', (e) => reject(new Error(safeErr(e, botToken))));
+        res.on('error', fail);
         res.on('end', () => {
           const status = res.statusCode ?? 0;
           let parsed: { ok?: boolean; result?: T; description?: string; parameters?: { retry_after?: number } } | null = null;
@@ -73,7 +95,12 @@ export function telegramCall<T = unknown>(
         });
       },
     );
-    req.on('error', (e) => reject(new Error(safeErr(e, botToken))));
+    // 연결(https는 TLS까지)이 끝나기 전에는 본문을 보낼 수 없으므로, 그 전의 실패는 전송되지 않은 것이 확실하다
+    req.on('socket', (s) => {
+      if (!s.connecting) connected = true;
+      else s.once(isHttps ? 'secureConnect' : 'connect', () => (connected = true));
+    });
+    req.on('error', fail);
     req.end(body);
   });
 }
@@ -91,7 +118,7 @@ export function telegramDownload(filePath: string, maxBytes: number, timeoutMs =
     const fail = (err: unknown) => {
       if (settled) return;
       settled = true;
-      reject(new Error(safeErr(err, botToken)));
+      reject(err instanceof TelegramError ? err : new TelegramError(safeErr(err, botToken), { temporary: true }));
     };
     const req = mod.request(
       u,
@@ -104,7 +131,7 @@ export function telegramDownload(filePath: string, maxBytes: number, timeoutMs =
         const status = res.statusCode ?? 0;
         if (status < 200 || status >= 300) {
           res.resume();
-          return fail(`텔레그램 파일 다운로드 실패(${status})`);
+          return fail(new TelegramError(`텔레그램 파일 다운로드 실패(${status})`, { temporary: status === 429 || status >= 500, retryAfter: Number(res.headers['retry-after']) || undefined }));
         }
         const chunks: Buffer[] = [];
         let total = 0;
@@ -113,7 +140,7 @@ export function telegramDownload(filePath: string, maxBytes: number, timeoutMs =
           if (total > maxBytes) {
             req.destroy();
             res.destroy();
-            return fail(`파일 크기 제한 초과(${Math.round(maxBytes / (1024 * 1024))}MB)`);
+            return fail(new TelegramError(`파일 크기 제한 초과(${Math.round(maxBytes / (1024 * 1024))}MB)`));
           }
           chunks.push(c);
         });
@@ -128,6 +155,58 @@ export function telegramDownload(filePath: string, maxBytes: number, timeoutMs =
     req.on('error', fail);
     req.end();
   });
+}
+
+let sendHoldUntil = 0; // 429를 받으면 이 시각 전에는 어떤 메시지도 보내지 않는다
+
+/**
+ * sendMessage를 짧게 재시도한다. 텔레그램에는 중복을 걸러 주는 요청 번호가 없으므로,
+ * 전송되지 않은 것이 확실할 때(연결 전 실패, 429·500·502·503 응답)만 다시 보낸다.
+ * 보낸 뒤 응답을 못 받았으면 이미 도착했을 수 있어 다시 보내지 않는다.
+ */
+export async function telegramSend(payload: Record<string, unknown>): Promise<{ ok: boolean; detail: string; maybe?: boolean }> {
+  const { sendDelaysMs, maxWaitMs } = telegramRetry;
+  for (let i = 0; ; i++) {
+    const hold = sendHoldUntil - Date.now();
+    if (hold > maxWaitMs) return { ok: false, detail: `429, 텔레그램이 ${Math.ceil(hold / 1000)}초 뒤에 보내라고 함` };
+    if (hold > 0) await sleep(hold);
+    let detail: string;
+    let again: boolean;
+    let maybe = false;
+    try {
+      const r = await telegramCall('sendMessage', payload, 10_000);
+      if (r.ok) return { ok: true, detail: '전송됨' };
+      detail = String(r.status);
+      again = [429, 500, 502, 503].includes(r.status);
+      if (r.status === 429 && r.retryAfter && r.retryAfter > 0) sendHoldUntil = Date.now() + r.retryAfter * 1000;
+    } catch (e: any) {
+      detail = String(e?.message || e);
+      again = e instanceof TelegramError && !e.maybeSent;
+      maybe = !again;
+      if (maybe) detail += ', 도착했는지 확인하지 못함';
+    }
+    if (!again || i >= sendDelaysMs.length) return { ok: false, detail, maybe };
+    if (sendHoldUntil <= Date.now()) await sleep(sendDelaysMs[i]);
+  }
+}
+
+/** 봇이 받은 파일을 내려받는다. 다시 받아도 해가 없으므로 일시적인 실패는 모두 재시도하고, 끝내 안 되면 temporary 오류를 던진다 */
+export async function telegramFile(fileId: string, maxBytes: number): Promise<Buffer> {
+  const { fileDelaysMs, maxWaitMs } = telegramRetry;
+  for (let i = 0; ; i++) {
+    try {
+      const info = await telegramCall<{ file_path?: string }>('getFile', { file_id: fileId }, 15_000);
+      if (!info.ok || !info.result?.file_path) {
+        throw new TelegramError(`getFile 실패(${info.status})`, { temporary: info.status === 429 || info.status >= 500, retryAfter: info.retryAfter });
+      }
+      return await telegramDownload(info.result.file_path, maxBytes);
+    } catch (e) {
+      if (!(e instanceof TelegramError) || !e.temporary || i >= fileDelaysMs.length) throw e;
+      const wait = Math.max(fileDelaysMs[i], (e.retryAfter ?? 0) * 1000);
+      if (wait > maxWaitMs) throw e;
+      await sleep(wait);
+    }
+  }
 }
 
 /**
@@ -161,13 +240,14 @@ function formatForLog(text: string, entities?: TextLinkEntity[]): string {
   return out + text.slice(pos);
 }
 
-export async function notify(msg: string | NotifyMessage) {
+/** 보내지 못한 것이 확실하면 false. 보냈거나, 도착했을 수 있거나, 텔레그램을 쓰지 않아 로그로만 남겼으면 true */
+export async function notify(msg: string | NotifyMessage): Promise<boolean> {
   const text = typeof msg === 'string' ? msg : msg.text;
   const rawEntities = typeof msg === 'string' ? undefined : msg.entities;
   const { botToken, chatId } = config.telegram;
   if (!botToken || !chatId) {
     log('[알림]', formatForLog(text, rawEntities).replace(/\n/g, ' | '));
-    return;
+    return true;
   }
   const truncated = text.length > MAX_TEXT;
   const maxEnd = truncated ? MAX_TEXT - 3 : text.length;
@@ -179,13 +259,8 @@ export async function notify(msg: string | NotifyMessage) {
     ...(entities?.length ? { entities } : {}),
     link_preview_options: { is_disabled: true },
   };
-  try {
-    const r = await telegramCall('sendMessage', payload, 10000);
-    if (!r.ok) log('telegram 전송 실패', r.status);
-    record(r.ok, r.ok ? '전송됨' : `전송 실패(${r.status})`);
-  } catch (e) {
-    const err = safeErr(e, botToken);
-    log('telegram 전송 실패', err);
-    record(false, `전송 실패(${err})`);
-  }
+  const r = await telegramSend(payload);
+  if (!r.ok) log('telegram 전송 실패', r.detail);
+  record(r.ok, r.ok ? r.detail : `전송 실패(${r.detail})`);
+  return r.ok || !!r.maybe;
 }

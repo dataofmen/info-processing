@@ -29,7 +29,7 @@ pipeline (이 저장소, 코드)          data/ (맥미니 로컬, git 제외)
 | `npm run cli -- explain [--limit 10] [--status] [--force] [<출처 id>...]` | 해설 노트가 없는 기존 출처에 해설 노트를 채운다(D26). `--status`는 남은 출처·멈춤 여부·최근 실행의 증거, `--force`는 이미 있는 해설을 다시 쓴다 |
 | `npm run cli -- index` | 색인 재생성 (`rm data/index.db` 후 실행해도 완전 복원) |
 | `npm run cli -- verify` | 스키마·출처 링크·깨진 링크·raw 불변 검사 |
-| `npm run cli -- retry [--waiting]` | 실패(와 보류) 항목 재시도. 실패한 관계 제안·관계 반영·재증류·해설 노트도 다시 시도하고, 스스로 멈춘 재증류·해설 채우기를 푼다 |
+| `npm run cli -- retry [--waiting]` | 실패(와 보류) 항목 재시도. 원문 파일이 없는 글은 처음부터 다시 수집한다. 실패한 관계 제안·관계 반영·재증류·해설 노트도 다시 시도하고, 스스로 멈춘 재증류·해설 채우기를 푼다 |
 | `npm run login` | 자동화 브라우저에서 X 로그인 (LinkedIn은 `-- --linkedin`, Threads는 공개 글을 로그인 없이 받음. 필요하면 `-- --threads`) |
 | `npm run mcp` | MCP stdio 모드 (같은 기기의 에이전트용) |
 | `npm run imgur:auth [-- --check \| --test-upload]` | Imgur refresh token 발급·확인 |
@@ -40,7 +40,7 @@ pipeline (이 저장소, 코드)          data/ (맥미니 로컬, git 제외)
 ## 일정 (맥미니 로컬 시각)
 | 시각 | 작업 | 실행 주체 |
 |---|---|---|
-| 수시 | 새 URL 수집(스크립트) 직후 분류·증류·노트 생성까지 즉시 처리. 깊게·가볍게 등급은 해설 노트도 함께 쓴다 | 수집은 스크립트, 분류·증류·해설은 agy(Gemini) → Claude, 검수는 Claude → agy:gemini-4-neon-medium |
+| 수시 | 새 URL 수집(스크립트) 직후 분류·증류·노트 생성까지 즉시 처리. 깊게·가볍게 등급은 해설 노트도 함께 쓴다. 쓴 문장은 다른 모델이 읽어 보고 막히는 곳을 고친다 | 수집은 스크립트, 분류·증류·해설은 agy(Gemini) → Claude, 검수는 Claude → agy:gemini-4-neon-medium |
 | 12:00 · 19:00 · 02:00 | 누락·밀린 항목 분류 + reduce 복구 배치 | agy(Gemini) → Claude |
 | 03:30 | reflect + reweave (증분), 이어서 관계 제안(새로 증류된 글만, 후보로 저장) | Claude → agy:gemini-4-neon-medium · 관계 제안은 agy(Gemini) → Claude |
 | 05:20 | 옛 형식 노트 재증류(`REDISTILL_PER_RUN`을 정한 동안, 남은 출처가 있을 때만) + 새 노트 reflect | agy(Gemini) → Claude |

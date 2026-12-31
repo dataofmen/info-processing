@@ -1,6 +1,6 @@
 import { config } from './config.ts';
 import * as Q from './queue.ts';
-import { log, rotateLog, withLock } from './util.ts';
+import { log, readJson, rotateLog, withLock, withLockStatus, writeJson } from './util.ts';
 import { initKnowledge } from './init.ts';
 import { redistillStatus, redistillTargets, resumeRedistill, retryRedistill } from './stages/redistill.ts';
 import { explainStatus, explainTargets, resumeExplain, retryExplain } from './stages/explain.ts';
@@ -8,19 +8,24 @@ import { retryFailedApplies } from './relations.ts';
 import { buildIndex } from './indexer.ts';
 import { verifyAll } from './verify.ts';
 import { loginSession } from './capture/browser.ts';
-import { saveOpsSnapshot } from './ops.ts';
 import {
+  alertOnce,
   backupDailyStage,
   captureStage,
   createScheduler,
+  errorText,
   explainStage,
   healthCheck,
   initScheduleState,
+  makeIndex,
   processStage,
   redistillStage,
   reflectStage,
+  useIsolatedIndex,
   type ScheduleSlot,
 } from './pipeline.ts';
+import { BACKUP_OLD_MS, saveOpsSnapshot } from './ops.ts';
+import fs from 'node:fs';
 import path from 'node:path';
 
 const [cmd, ...args] = process.argv.slice(2);
@@ -34,16 +39,51 @@ function scheduleCaptureAfterEnqueue() {
   let timer: NodeJS.Timeout | null = null;
   Q.onEnqueue(() => {
     if (timer) clearTimeout(timer);
-    timer = setTimeout(() => captureStage(), 3000);
+    timer = setTimeout(() => captureStage().catch((e) => log('수집 시작 오류(다음 주기에 재시도):', errorText(e))), 3000);
   });
 }
 
+/** 웹 UI를 열지 못해 끝날 때의 알림. launchd가 30초마다 다시 켜므로 프로세스가 바뀌어도 6시간에 한 번만 보낸다 */
+async function alertWebFailure(why: string) {
+  const { notify } = await import('./notify.ts');
+  const mark = path.join(config.stateDir, 'web-port-alert.json');
+  if (Date.now() - Date.parse(readJson<{ at?: string }>(mark, {}).at ?? '') < 6 * 3_600_000) return;
+  try {
+    writeJson(mark, { at: new Date().toISOString() });
+  } catch {}
+  await notify(`⛔ 서비스를 시작하지 못했습니다. 수집·일정·웹 UI가 모두 멈춰 있습니다.\n${why}`);
+}
+
+/** 처음 색인. 단계가 만드는 색인을 더 오래된 내용으로 덮어쓰지 않게 잠금 안에서 만든다 */
+async function firstIndex() {
+  try {
+    const r = await withLockStatus('pipeline', makeIndex);
+    // 다른 프로세스가 단계를 돌리는 중이면 그 단계가 색인을 만든다. 색인이 아예 없을 때만 직접 만든다
+    if (!r.ran && !fs.existsSync(config.indexDb)) await makeIndex();
+  } catch (e: any) {
+    log('초기 색인 실패', errorText(e));
+  }
+}
+
 async function serve() {
-  initKnowledge();
-  await buildIndex().catch((e) => log('초기 색인 실패', e.message));
+  useIsolatedIndex();
+  try {
+    initKnowledge();
+  } catch (e: any) {
+    log('지식 저장소 준비 실패:', errorText(e));
+    await alertOnce('시작', `⚠️ 서비스는 켜졌지만 지식 저장소를 준비하지 못했습니다: ${errorText(e).slice(0, 300)}\n→ 맥미니에서 npm run cli -- doctor 로 확인하세요.`);
+  }
+  // 웹과 MCP를 먼저 연다. 색인은 오래 걸릴 수 있고, 그동안은 이전 색인으로 답한다
   const { startWeb } = await import('./web/server.ts');
   const { mcpHttp } = await import('./mcp.ts');
-  startWeb();
+  try {
+    await startWeb();
+    fs.rmSync(path.join(config.stateDir, 'web-port-alert.json'), { force: true });
+  } catch (e: any) {
+    // 이미 다른 serve가 떠 있을 때도 여기로 온다. 일정을 두 곳에서 돌리지 않도록 끝낸다
+    await alertWebFailure(e.message);
+    throw e;
+  }
   mcpHttp();
   const { watchExposure } = await import('./exposure.ts');
   watchExposure((await import('./notify.ts')).notify, log);
@@ -82,10 +122,15 @@ async function serve() {
   };
   safeRotateLog();
   const statePath = path.join(config.stateDir, 'schedule.json');
-  initScheduleState(SLOTS, statePath);
+  // 꺼져 있던 동안 백업이 이틀 넘게 밀렸으면, 오늘 시각이 지났어도 한 번 만든다
+  const { latestBackupSafe } = await import('./backup.ts');
+  const last = await latestBackupSafe();
+  const overdue = last !== 'blocked' && (!last || Date.now() - last.at.getTime() > BACKUP_OLD_MS);
+  const initial = initScheduleState(SLOTS, statePath, new Date(), overdue ? ['backup'] : []);
   const { tick } = createScheduler({
     slots: SLOTS,
     statePath,
+    initial,
     hasQueued: () => Q.all().some((i) => i.status === 'queued'),
     runCapture: () => captureStage(),
     onTick: safeRotateLog,
@@ -94,6 +139,7 @@ async function serve() {
   // 재시작 직후: 수집만 되고 증류를 기다리던 글은 다음 일정까지 미루지 않고 바로 처리한다.
   // 잠금을 같은 프로세스가 쥐고 있으면 건너뛰므로 tick이 끝난 뒤에 순서대로 돌린다.
   (async () => {
+    await firstIndex();
     await tick();
     if (Q.all().some((i) => i.status === 'captured' || i.status === 'triaged')) {
       log('재시작: 밀린 분류·증류 처리');
@@ -108,13 +154,24 @@ async function main() {
       initKnowledge();
       return log('knowledge 초기화:', config.knowledgeDir);
     case 'add': {
+      const memoAt = args.indexOf('--memo');
+      const memo = opt('--memo');
+      const targets = args.filter((a, i) => a !== '--deep' && (memoAt < 0 || (i !== memoAt && i !== memoAt + 1)));
+      const unknown = targets.filter((a) => a.startsWith('--'));
+      if (!targets.length || unknown.length || (memoAt >= 0 && !memo)) {
+        if (unknown.length) log(`모르는 옵션: ${unknown.join(' ')}`);
+        log('추가한 글이 없습니다. 사용법: npm run cli -- add <https://주소> [<https://주소> ...] [--deep] [--memo "메모"]');
+        process.exitCode = 1;
+        return;
+      }
       initKnowledge();
-      for (const u of args.filter((a) => /^https?:/.test(a))) {
+      for (const u of targets) {
         try {
-          const r = Q.enqueue({ url: u, memo: opt('--memo'), forceDeep: flag('--deep'), origin: 'cli' });
-          log(r.duplicate ? `중복: ${r.item.id} (${r.item.status})` : `추가: ${r.item.id}`);
+          const r = Q.enqueue({ url: u, memo, forceDeep: flag('--deep'), origin: 'cli' });
+          const note = Q.memoNote(r);
+          log(`${r.duplicate ? (r.promoted ? '깊게로 올림' : '이미 저장됨') : r.requeued ? '다시 수집' : '추가'}: ${r.item.id} (${Q.statusLabel(r.item.status)})${note ? ` · ${note}` : ''}`);
         } catch (e: any) {
-          log(`건너뜀: ${e.message}`);
+          log(`추가하지 못함: ${u} (${e.message})`);
           process.exitCode = 1;
         }
       }
@@ -168,7 +225,12 @@ async function main() {
         log('관계 제안 재시도:', i.id);
       }
       for (const i of Q.all().filter((i) => i.status === 'failed' || (i.status === 'waiting' && flag('--waiting')))) {
-        Q.save(Object.assign(i, { status: i.raw ? 'captured' : 'queued', attempts: i.raw ? i.attempts : 0, error: undefined, waiting_stage: undefined }));
+        // 원문 파일이 지워졌으면 이어서 처리할 것이 없다. 처음부터 다시 수집한다
+        if (Q.rawMissing(i)) {
+          log('원문 파일이 없어 다시 수집:', Q.save(Q.recapture(i)).id);
+          continue;
+        }
+        Q.save(Object.assign(i, { status: i.raw ? 'captured' : 'queued', attempts: i.raw ? i.attempts : 0, error: undefined, outage_alerted: undefined, waiting_stage: undefined }));
         log('재시도 대기열:', i.id);
       }
       return;
@@ -196,6 +258,10 @@ async function main() {
       if (!r) return void (process.exitCode = 1);
       r.done.forEach((d) => log('복원:', d));
       r.skipped.forEach((s) => log('건너뜀:', s));
+      if (!r.knowledge) {
+        log(`지식 저장소가 복원되지 않았습니다(${config.knowledgeDir}). 이 상태로 init을 실행하면 빈 저장소가 만들어집니다. 지식 저장소가 든 백업으로 다시 복원하세요`);
+        return void (process.exitCode = 1);
+      }
       return log('다음: npm run cli -- init && npm run cli -- index && npm run cli -- doctor');
     }
     case 'login':

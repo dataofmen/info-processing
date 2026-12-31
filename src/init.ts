@@ -14,7 +14,7 @@ const AGENTS = `# knowledge — 에이전트 입구
 | \`notes/*.md\` | 원자 노트. 제목 = 주장 한 문장. 본문은 주장 → \`## 맥락\`(누가·어떤 상황에서) → \`## 근거\`(원문 구절, 코드가 대조) → \`## 조건과 한계\` → \`## 열린 질문\`. 끝에 \`출처: [[id]]\` | AI(reduce) |
 | ↳ 관계 속성 | \`upstream\`(앞서는 주장) · \`symmetry_pair\`(대립·보완 짝) · \`contradicts\`(반박하는 주장). 출발 노트에만 있고 근거는 본문 \`## 관계\` | 사람 승인 |
 | \`notes/sources/<id>.md\` | 출처 노트. 요약·인용·등급(tier)·원자 노트 목록. \`## 해설\`에서 해설 노트로 | AI(reduce) |
-| \`notes/explainers/<id>.explainer.md\` | 해설 노트(\`type: explainer\`). 글 하나를 통째로 풀어 쓴 것: 한눈에 보기 → 글의 흐름 → 핵심 개념 → 근거와 사례(원문 구절, 코드가 대조) → 시사점. 끝에 출처·원자 노트·주제·원문 링크 | AI(reduce) |
+| \`notes/explainers/<id>.explainer.md\` | 해설 노트(\`type: explainer\`). 글 하나를 통째로 풀어 쓴 것: 한눈에 보기 → 핵심 개념 → 글의 흐름 → 근거와 사례(원문 구절, 코드가 대조) → 시사점. 끝에 출처·원자 노트·주제·원문 링크 | AI(reduce) |
 | \`raw/YYYY/MM/<id>.raw.md\` | 원문(Defuddle 추출). **불변** | 캡처 스크립트 |
 | \`self/\` | 관심사 프로필, 용어집, 방법론 | 사람 승인 |
 

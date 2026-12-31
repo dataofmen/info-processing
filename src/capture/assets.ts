@@ -40,15 +40,16 @@ export function isSupportedImage(buf: Buffer, contentType: string): boolean {
   return true;
 }
 
-type AssetDeps = { download?: typeof download; fetch?: typeof fetch; now?: () => number };
+type AssetDeps = { download?: typeof download; fetch?: typeof fetch; now?: () => number; signal?: AbortSignal };
 
-async function imgurAccessToken(fetchFn: typeof fetch, nowMs: number): Promise<string | null> {
+async function imgurAccessToken(fetchFn: typeof fetch, nowMs: number, signal?: AbortSignal): Promise<string | null> {
   const { clientId, clientSecret, refreshToken } = config.imgur;
   if (!clientId) return null;
   if (!clientSecret || !refreshToken) return null; // 익명 업로드는 보존성이 약해 쓰지 않는다
   if (imgurToken && imgurToken.exp > nowMs) return imgurToken.token;
   const r = await fetchFn('https://api.imgur.com/oauth2/token', {
     method: 'POST',
+    signal,
     body: new URLSearchParams({ refresh_token: refreshToken, client_id: clientId, client_secret: clientSecret, grant_type: 'refresh_token' }),
   });
   if (!r.ok) throw new Error(`Imgur 토큰 갱신 실패 ${r.status}`);
@@ -61,16 +62,16 @@ async function uploadImgur(buf: Buffer, title: string, filename = 'image.webp', 
   const fetchFn = deps?.fetch ?? globalThis.fetch;
   const nowFn = deps?.now ?? Date.now;
   if (nowFn() < imgurBlockedUntil) return null;
-  const token = await imgurAccessToken(fetchFn, nowFn()).catch((e) => {
+  const token = await imgurAccessToken(fetchFn, nowFn(), deps?.signal).catch((e) => {
     log(e.message);
     return null;
   });
-  if (!token) return null;
+  if (!token || deps?.signal?.aborted) return null; // 시간이 지났으면 올리지 않는다(쓰지 않을 공개 사진이 남는다)
   const form = new FormData();
   form.append('image', new Blob([new Uint8Array(buf)]), filename);
   form.append('type', 'file');
   form.append('title', title.slice(0, 120));
-  const r = await fetchFn('https://api.imgur.com/3/image', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form });
+  const r = await fetchFn('https://api.imgur.com/3/image', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form, signal: deps?.signal });
   if (r.status === 429) {
     const waitMs = parseRetryAfterMs(r.headers.get('retry-after'), nowFn());
     imgurBlockedUntil = nowFn() + waitMs;
@@ -87,12 +88,12 @@ async function uploadImgur(buf: Buffer, title: string, filename = 'image.webp', 
 }
 
 // URL 안의 괄호 한 겹을 허용한다. 예: .../File:Zettelkasten_(514941699).jpg
-export const IMAGE_MD_RE = /!\[([^\]]*)\]\(((?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"]*")?\)/g;
+export const IMAGE_MD_RE = /!\[((?:\\.|[^\]\\])*)\]\(((?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"]*")?\)/g;
 
 export const imageUrls = (markdown: string) =>
   [...new Set([...markdown.matchAll(IMAGE_MD_RE)].map((m) => m[2]).filter((u) => /^https?:/.test(u)))];
 
-/** 이미지 URL을 받아 assets/YYYY/MM/<id>/img-NN.webp 로 저장하고 문서에 쓸 URL을 돌려준다 */
+/** 이미지 URL을 받아 assets/YYYY/MM/<id>/img-NN.webp 로 저장하고 문서에 쓸 URL을 돌려준다. signal이 끝나면 거기서 멈추고 그때까지 받은 것만 돌려준다(나머지는 원본 URL) */
 export async function storeImages(id: string, markdown: string, title: string, deps?: AssetDeps): Promise<{ markdown: string; images: string[] }> {
   const dl = deps?.download ?? download;
   const re = IMAGE_MD_RE;
@@ -102,13 +103,25 @@ export async function storeImages(id: string, markdown: string, title: string, d
   const dir = path.join(config.assetsDir, rel);
   const map = readJson<ImageMap>(mapPath(), {});
   let mapDirty = false;
+  const signal = deps?.signal;
+  /** 응답하지 않는 서버를 기다리는 중에도 시간이 되면 바로 빠져나온다 */
+  const untilStop = <T>(work: Promise<T>): Promise<T> => {
+    if (!signal) return work;
+    return new Promise((resolve, reject) => {
+      const stop = () => reject(new Error('시간 상한'));
+      if (signal.aborted) stop();
+      signal.addEventListener('abort', stop, { once: true });
+      work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+    });
+  };
   const replace = new Map<string, string>();
   const images: string[] = [];
   let n = 0;
   for (const u of urls.slice(0, 20)) {
+    if (signal?.aborted) break;
     n++;
     try {
-      const { buf, type } = await dl(u);
+      const { buf, type } = await untilStop(dl(u, signal));
       if (buf.length < 1500) continue; // 추적 픽셀·아이콘
       if (!isSupportedImage(buf, type)) {
         log(`이미지 아님 건너뜀(원본 URL 유지): ${type || 'unknown'}`);
@@ -122,7 +135,10 @@ export async function storeImages(id: string, markdown: string, title: string, d
       const local = `${rel}/${name}`;
       const uploadBuf = gif ? out : await sharp(out).png().toBuffer();
       const uploadName = gif ? name : name.replace(/\.webp$/i, '.png');
-      const up = await uploadImgur(uploadBuf, title, uploadName, deps);
+      const up = await untilStop(uploadImgur(uploadBuf, title, uploadName, deps)).catch((e: any) => {
+        if (!signal?.aborted) throw e;
+        return null; // 이미 저장한 파일은 쓴다
+      });
       map[local] = { original: u, imgur: up?.link, deletehash: up?.deletehash };
       mapDirty = true;
       replace.set(u, up?.link || `/assets/${local}`);
@@ -131,6 +147,7 @@ export async function storeImages(id: string, markdown: string, title: string, d
       log(`이미지 저장 실패(원본 URL 유지): ${e.message}`);
     }
   }
+  if (signal?.aborted) log(`이미지를 받는 시간이 지나 ${images.length}장만 저장했습니다(전체 ${urls.length}장, 나머지는 원본 URL 유지)`);
   if (mapDirty) writeJson(mapPath(), map);
   const md = markdown.replace(re, (all, alt, u) => (replace.has(u) ? `![${alt}](${replace.get(u)})` : all));
   return { markdown: md, images };

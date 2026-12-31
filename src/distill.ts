@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config, kpath } from './config.ts';
 import { readDoc } from './util.ts';
+import { lintProse } from './writing.ts';
 
 export const DISTILL_VERSION = 2;
 
@@ -22,6 +23,8 @@ export type Claim = {
   title: string;
   /** 주장과 그 이유. 글·작성자를 가리키지 않는다 */
   body: string;
+  /** 이 노트를 읽는 데 필요한 용어 풀이. 원문 밖의 일반 뜻이면 끝에 (추정)이 붙는다 */
+  terms?: Term[];
   /** 누가, 어떤 상황·대상에서, 무엇을 근거로 한 말인가 */
   context: string;
   evidence?: Evidence;
@@ -126,19 +129,47 @@ export function evidenceInRaw(quote: string, raw: string | null): boolean {
  * 글에 나온 숫자 가운데 원문에 없는 것(두 자리 이상이거나 소수). 지어낸 수치·잘못 옮긴 수치를 잡는다.
  * 단위를 바꿔 쓴 숫자(1.5 million → 150만)도 걸리므로 버리지는 않고 표시만 한다.
  */
-export function numbersNotInRaw(text: string, raw: string): string[] {
-  // 숫자 토큰끼리 비교한다(12가 312 안에 들어 있다고 통과하지 않게). 1,200과 1200은 같은 숫자다
-  const tokens = (s: string): string[] => s.replace(/(?<=\d),(?=\d)/g, '').match(/\d+(?:\.\d+)?/g) || [];
-  const known = new Set(tokens(raw));
-  return [...new Set(tokens(text).filter((n) => (n.includes('.') || n.length >= 2) && !known.has(n)))];
+/** 원문의 "63.6 billion"·"3B"를 한국어 단위로 옮긴 표현("636억"). 단위를 정확히 옮긴 숫자는 지어낸 것이 아니다. 단위까지 맞아야 한다("8B"가 "80%"를 통과시키지 않게) */
+const digits = (s: string) => s.replace(/(?<=\d),(?=\d)/g, '').replace(/(?<![\d.])\.(?=\d)/g, '0.');
+function koreanUnits(raw: string): Set<string> {
+  const out = new Set<string>();
+  const scale: Record<string, number> = { thousand: 1e3, k: 1e3, million: 1e6, m: 1e6, billion: 1e9, bn: 1e9, b: 1e9, trillion: 1e12, t: 1e12 };
+  const add = (n: number, unit = '') => out.add(`${Number(n.toPrecision(12))}${unit}`);
+  for (const m of digits(raw).matchAll(/(\d+(?:\.\d+)?)[ -]?(thousand|million|billion|trillion|bn|[kmbt])(?![a-z])/gi)) {
+    const v = Math.round(Number(m[1]) * scale[m[2].toLowerCase()]);
+    add(v);
+    for (const [unit, name] of [[1e4, '만'], [1e8, '억'], [1e12, '조']] as const) if (v >= unit) add(v / unit, name);
+    // "1조 1910억"처럼 나눠 쓴 꼴. 앞자리만 쓴 것("1조")은 되지만 뒷자리만 떼어 쓴 "1910억"은 다른 금액이다
+    const units: [number, string][] = [[Math.floor(v / 1e12), '조'], [Math.floor((v % 1e12) / 1e8), '억'], [Math.floor((v % 1e8) / 1e4), '만']];
+    const shown = units.filter(([n]) => n).map(([n, name]) => `${n}${name}`);
+    for (let i = 1; i <= shown.length; i++) out.add(shown.slice(0, i).join(''));
+  }
+  return out;
 }
 
+export function numbersNotInRaw(text: string, raw: string): string[] {
+  // 숫자 토큰끼리 비교한다(12가 312 안에 들어 있다고 통과하지 않게). 1,200과 1200은 같은 숫자다
+  // .69와 0.69도 같은 숫자다. "300~500억"의 300과 "150여만"의 150에도 뒤의 단위가 걸린다
+  const tokens = (s: string) => [...digits(s).matchAll(/(\d+(?:\.\d+)?)(?=(?:\s?[~〜∼–-]\s?\d+(?:\.\d+)?)?여?\s?([만억조])?)/g)].map((m) => ({ n: m[1], unit: m[2] || '' }));
+  const known = new Set(tokens(raw).map((t) => t.n));
+  const scaled = koreanUnits(raw);
+  // 이어 쓴 금액("1조 1910억")은 한 숫자로 본다. 원문의 단위를 정확히 옮긴 것이면 그 부분은 더 따지지 않는다
+  const rest = digits(text).replace(/\d+조\s?\d+억(?:\s?\d+만)?|\d+억\s?\d+만/g, (m) => (scaled.has(m.replace(/\s/g, '')) ? ' ' : m));
+  return [...new Set(tokens(rest).filter(({ n, unit }) => (n.includes('.') || n.length >= 2) && !known.has(n) && !scaled.has(n + unit)).map((t) => t.n))];
+}
+
+/** 원문에 없는 뜻풀이나 해석에 붙이는 표시 */
+export const isGuess = (text: string) => /\(추정\)[.。]?$/.test(text.trim());
+export const asGuess = (text: string) => (isGuess(text) ? text : `${text.trim()} (추정)`);
+
 // ---------------- 문체·형식 규칙 ----------------
-export const flat = (s: unknown) => String(s ?? '').replace(/\s+/g, ' ').trim();
+/** 모델이 문자열 자리에 {text: "…"} 같은 객체를 주면 안의 글을 꺼낸다. 글이 없으면 빈 문자열이다("[object Object]"를 노트에 쓰지 않는다) */
+const str = (v: any): string => (v && typeof v === 'object' ? (Array.isArray(v) ? v.map(str).filter(Boolean).join(' ') : str(['text', 'sentence', 'line', 'content', 'value'].map((k) => v[k]).find((x) => typeof x === 'string') ?? '')) : String(v ?? ''));
+export const flat = (s: unknown) => str(s).replace(/\s+/g, ' ').trim();
 /** 노트에 쓸 때: [[...]]가 위키링크가 되지 않게, 줄 첫머리 #가 제목이 되지 않게 */
 export const safe = (s: string) => s.replace(/\[\[/g, '[').replace(/\]\]/g, ']');
 const para = (s: unknown) =>
-  safe(String(s ?? ''))
+  safe(str(s))
     .split(/\n+/)
     .map((l) => l.replace(/^\s*(#+|>|---+)\s*/, '').trim())
     .filter(Boolean)
@@ -156,6 +187,14 @@ export const polite = (text: string) =>
 
 export const isClaimSentence = (title: string) => title.endsWith('다') && !polite(title);
 
+/** 용어 풀이. 원문이 아니라 일반 지식으로 푼 뜻일 수 있어 본문과 따로 둔다 */
+export type Term = { term: string; text: string };
+const normalizeTerms = (v: unknown): Term[] =>
+  (Array.isArray(v) ? v : [])
+    .map((t: any) => ({ term: safe(flat(t?.term)).replace(/[*_`]/g, '').slice(0, 80).trim(), text: safe(flat(t?.text)) }))
+    .filter((t) => t.term && t.text)
+    .slice(0, 4);
+
 /** LLM이 준 주장 하나를 다듬는다. 제목·본문이 없으면 null */
 export function normalizeClaim(c: any): Claim | null {
   const title = safe(flat(c?.title)).replace(/[.。]+$/, '');
@@ -166,20 +205,23 @@ export function normalizeClaim(c: any): Claim | null {
     .map((q: any) => ({ text: flat(typeof q === 'string' ? q : q?.text).slice(0, MAX_QUOTE), gloss: flat(typeof q === 'string' ? '' : q?.gloss) || undefined }))
     .filter((q: Quote) => q.text);
   const limits = (Array.isArray(c.limits) ? c.limits : c.limits ? [c.limits] : []).map((l: unknown) => safe(flat(l)).replace(/^[-*]\s*/, '')).filter(Boolean).slice(0, 3);
-  return { title, body, context: safe(flat(c.context)), evidence, quotes, limits, question: safe(flat(c.question)).replace(/^[-*]\s*/, '') || undefined, verify_numbers: c.verify_numbers === true };
+  return { title, body, terms: normalizeTerms(c.terms), context: safe(flat(c.context)), evidence, quotes, limits, question: safe(flat(c.question)).replace(/^[-*]\s*/, '') || undefined, verify_numbers: c.verify_numbers === true };
 }
 
-/** 형식 규칙 위반 목록. 비어 있으면 통과 */
-export function lintClaim(c: Claim): string[] {
+/** 노트의 꼴에 관한 위반(긴 문장·번역하지 않은 표현은 빼고). 항목마다 문구가 늘 같다 */
+export function lintForm(c: Claim): string[] {
   const out: string[] = [];
   if (c.title.length < 12 || c.title.length > 60) out.push('title은 12~60자');
   if (!isClaimSentence(c.title)) out.push('title은 평서체(…다)');
   if (SOURCE_REF.test(c.body)) out.push('body가 글·작성자를 가리킴(그 내용은 context로)');
-  if ([c.body, c.context, ...c.limits].some(polite)) out.push('평서체(…다)로 쓸 것');
+  if ([c.body, c.context, ...c.limits, ...c.quotes.map((q) => q.gloss || ''), ...(c.terms || []).map((t) => t.text)].some(polite)) out.push('평서체(…다)로 쓸 것');
   if (c.context.length < 15) out.push('context 누락');
   if (c.body.length > 700) out.push('body가 너무 김(700자 이내)');
   return out;
 }
+
+/** 형식 규칙 위반 목록. 비어 있으면 통과 */
+export const lintClaim = (c: Claim): string[] => [...lintForm(c), ...lintProse([c.body, c.context, ...c.quotes.map((q) => q.gloss), ...c.limits, c.question, ...(c.terms || []).map((t) => t.text)])];
 
 // ---------------- 노트 본문 ----------------
 /** `출처:` 줄을 뺀 원자 노트 본문 */
@@ -188,6 +230,7 @@ export function renderClaim(c: Claim, opts: { warn?: string } = {}): string {
   return [
     `# ${c.title}`,
     `${opts.warn ? `> ⚠️ ${opts.warn}\n\n` : ''}${c.body}`,
+    c.terms?.length && `## 용어\n${c.terms.map((t) => `- **${t.term}** — ${t.text}`).join('\n')}`,
     c.context && `## 맥락\n${c.context}`,
     quotes && `## 근거\n${quotes}`,
     c.limits.length && `## 조건과 한계\n${c.limits.map((l) => `- ${l}`).join('\n')}`,

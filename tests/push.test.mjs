@@ -14,7 +14,7 @@ process.env.ASSETS_DIR = path.join(root, 'assets');
 process.env.STATE_DIR = path.join(root, 'state');
 process.env.GIT_PUSH = '1';
 delete process.env.T3_ALLOW_PUSH;
-const { gitCommit, pushEnv, pushFailureReason } = await import('../src/util.ts');
+const { gitCommit, pushEnv, pushFailureReason, pushSettled } = await import('../src/util.ts');
 
 const sh = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
@@ -42,7 +42,7 @@ function gatedClone(name) {
   return { remote, work };
 }
 
-test('gitCommit pushes through a gated pre-push hook when GIT_PUSH=1', () => {
+test('gitCommit pushes through a gated pre-push hook when GIT_PUSH=1', async () => {
   const { remote, work } = gatedClone('k');
   // 훅이 실제로 막는지 먼저 확인한다
   fs.writeFileSync(path.join(work, 'b.md'), 'direct\n');
@@ -52,6 +52,7 @@ test('gitCommit pushes through a gated pre-push hook when GIT_PUSH=1', () => {
 
   fs.writeFileSync(path.join(work, 'c.md'), 'pipeline\n');
   assert.equal(gitCommit(work, 'pipeline commit'), true);
+  await pushSettled(work); // push는 커밋한 쪽을 멈추지 않도록 뒤에서 돈다
   assert.equal(sh(remote, 'log', '-1', '--format=%s', 'main'), 'pipeline commit');
   assert.equal(process.env.T3_ALLOW_PUSH, undefined, 'process env must not be changed');
 });

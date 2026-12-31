@@ -41,6 +41,7 @@ Object.assign(process.env, {
   LLM_AUDIT_ORDER: 'ollama:auditor',
   LLM_REVIEW_ORDER: 'ollama:reviewer',
   REVIEW_ON_DISTILL: '0', // 전수 검수는 아래 전용 테스트에서만 켠다
+  POLISH_ON_DISTILL: '0',
   EXPLAIN_TIERS: 'off', // 해설 노트는 tests/explain.test.mjs에서 본다(여기서는 모델 호출 수를 센다)
   MCP_TOKEN: '',
   TELEGRAM_BOT_TOKEN: '',
@@ -57,6 +58,7 @@ const D = await import('../src/distill.ts');
 const R = await import('../src/relations.ts');
 const { runProcess } = await import('../src/stages/process.ts');
 const RD = await import('../src/stages/redistill.ts');
+const readRaw = (id) => fs.readFileSync(path.join(process.env.KNOWLEDGE_DIR, `raw/2026/11/${id}.raw.md`), 'utf8');
 const A = await import('../src/audit.ts');
 
 const K = config.knowledgeDir;
@@ -212,6 +214,9 @@ test('a style violation is sent back once; unverifiable evidence is never accept
 test('numbers that are not in the raw text are flagged on the note, not silently kept', async () => {
   assert.deepEqual(D.numbersNotInRaw('출력 100개를 읽었고 정확도는 87.5%, 표본은 1,200건이다. 3가지 유형.', '출력 100개를 직접 읽어야 한다. 표본 1200건.'), ['87.5']);
   assert.deepEqual(D.numbersNotInRaw('표본은 12건이다', '표본 312건, 2012년'), ['12'], 'a number is compared as a whole token, not as a substring');
+  assert.deepEqual(D.numbersNotInRaw('모델 크기는 80억 개, 매출은 636억 달러, 1조 1910억 원이다', 'an 8B model, $63.6 billion, 1.191 trillion won'), [], 'converted units pass');
+  assert.deepEqual(D.numbersNotInRaw('300~500억 달러를 쓰고 150여만 명이 쓴다', 'from $30B to $50B, 1.5 million users'), [], 'a range shares its unit');
+  assert.deepEqual(D.numbersNotInRaw('정확도는 80%이고 636명이 썼다', 'an 8B model, $63.6 billion'), ['80', '636'], 'a converted number passes only with its unit');
   const id = enqueue(RAW + pad(1200));
   prompts.length = 0;
   const made = claim({ title: '출력을 250개 읽으면 실패 유형이 드러난다', body: '출력 250개를 직접 읽으면 실패 유형이 드러난다. 그 뒤에 채점기를 만든다.' });
@@ -352,6 +357,33 @@ test('redistill replaces the old notes of a source and cleans up what pointed at
   assert.equal(git('rev-list', '--count', `${head}..HEAD`), '1', 'one commit per source');
   assert.match(git('log', '-1', '--format=%an %s'), /^info-pipeline redistill\(ollama\): 20261101-web-old00001 -3 \+2 notes$/);
   assert.ok(!RD.redistillTargets().pending.includes(OLD_SRC));
+});
+
+test('a redistill that fails gives approved conversation notes their links back', async () => {
+  const id = '20261101-web-old00077';
+  const name = '대화 노트가 가리키는 옛 주장이 하나 있다';
+  put(`raw/2026/11/${id}.raw.md`, readRaw(OLD_SRC));
+  put(`notes/sources/${id}.md`, stringifyDoc({ type: 'source', id, title: '출처', source: 'https://e.com/77', tier: 'deep', raw: `raw/2026/11/${id}.raw.md`, claims: [name] }, `# 출처\n\n[[${id}.raw]]`));
+  put(`notes/${name}.md`, stringifyDoc({ type: 'claim', title: name, sources: [id], reflected: true }, `# ${name}\n\n본문이다.\n\n---\n출처: [[${id}|출처]]`));
+  put('notes/conversations/대화 노트.md', stringifyDoc({ type: 'note', title: '대화 노트' }, `# 대화 노트\n\n- [[${name}]] 를 떠올렸다`));
+  commit('talk');
+  const talk = path.join(K, 'notes/conversations/대화 노트.md');
+  const before = fs.readFileSync(talk, 'utf8');
+  const hook = path.join(K, '.git/hooks/pre-commit');
+  fs.mkdirSync(path.dirname(hook), { recursive: true });
+  fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  replies = [reduced([claim({ title: '옛 주장을 대신할 새 주장이 하나 생겼다' })])];
+  try {
+    assert.equal((await RD.runRedistill({ ids: [id] })).done, 0);
+  } finally {
+    fs.rmSync(hook);
+  }
+  assert.equal(fs.readFileSync(talk, 'utf8'), before);
+  assert.ok(exists(`notes/${name}.md`));
+  assert.equal(git('status', '--porcelain'), '');
+  RD.retryRedistill();
+  for (const f of [`raw/2026/11/${id}.raw.md`, `notes/sources/${id}.md`, `notes/${name}.md`, 'notes/conversations/대화 노트.md']) fs.rmSync(path.join(K, f));
+  commit('drop talk');
 });
 
 test('a failed redistill leaves the old notes untouched and is not retried until asked', async () => {

@@ -347,6 +347,7 @@ Object.assign(process.env, {
   LLM_REFLECT_ORDER: 'claude,agy',
   LLM_RELATE_ORDER: 'agy,claude',
   REVIEW_ON_DISTILL: '1',
+  POLISH_ON_DISTILL: '0',
   EXPLAIN_TIERS: 'deep,light',
   GIT_PUSH: '0',
   IMGUR_CLIENT_ID: 'cid',
