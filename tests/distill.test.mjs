@@ -214,6 +214,7 @@ test('numbers that are not in the raw text are flagged on the note, not silently
   assert.deepEqual(D.numbersNotInRaw('출력 100개를 읽었고 정확도는 87.5%, 표본은 1,200건이다. 3가지 유형.', '출력 100개를 직접 읽어야 한다. 표본 1200건.'), ['87.5']);
   assert.deepEqual(D.numbersNotInRaw('표본은 12건이다', '표본 312건, 2012년'), ['12'], 'a number is compared as a whole token, not as a substring');
   assert.deepEqual(D.numbersNotInRaw('모델 크기는 80억 개, 매출은 636억 달러, 1조 1910억 원이다', 'an 8B model, $63.6 billion, 1.191 trillion won'), [], 'converted units pass');
+  assert.deepEqual(D.numbersNotInRaw('300~500억 달러를 쓰고 150여만 명이 쓴다', 'from $30B to $50B, 1.5 million users'), [], 'a range shares its unit');
   assert.deepEqual(D.numbersNotInRaw('정확도는 80%이고 636명이 썼다', 'an 8B model, $63.6 billion'), ['80', '636'], 'a converted number passes only with its unit');
   const id = enqueue(RAW + pad(1200));
   prompts.length = 0;

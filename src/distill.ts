@@ -148,8 +148,8 @@ function koreanUnits(raw: string): Set<string> {
 
 export function numbersNotInRaw(text: string, raw: string): string[] {
   // 숫자 토큰끼리 비교한다(12가 312 안에 들어 있다고 통과하지 않게). 1,200과 1200은 같은 숫자다
-  // .69와 0.69도 같은 숫자다
-  const tokens = (s: string) => [...s.replace(/(?<=\d),(?=\d)/g, '').replace(/(?<![\d.])\.(?=\d)/g, '0.').matchAll(/(\d+(?:\.\d+)?)(?:\s?([만억조]))?/g)].map((m) => ({ n: m[1], unit: m[2] || '' }));
+  // .69와 0.69도 같은 숫자다. "300~500억"의 300과 "150여만"의 150에도 뒤의 단위가 걸린다
+  const tokens = (s: string) => [...s.replace(/(?<=\d),(?=\d)/g, '').replace(/(?<![\d.])\.(?=\d)/g, '0.').matchAll(/(\d+(?:\.\d+)?)(?=(?:\s?[~〜∼–-]\s?\d+(?:\.\d+)?)?여?\s?([만억조])?)/g)].map((m) => ({ n: m[1], unit: m[2] || '' }));
   const known = new Set(tokens(raw).map((t) => t.n));
   const scaled = koreanUnits(raw);
   return [...new Set(tokens(text).filter(({ n, unit }) => (n.includes('.') || n.length >= 2) && !known.has(n) && !scaled.has(n + unit)).map((t) => t.n))];

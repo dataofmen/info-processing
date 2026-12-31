@@ -117,13 +117,13 @@ export type RunCaptureResult = { captured: number; assets: string[] };
 
 export async function captureOne(item: Q.Item, deps: { extract?: typeof extract; storeImages?: typeof storeImages } = {}): Promise<CaptureOneResult> {
   // 로그인을 기다린 횟수는 이 글을 읽다가 실패한 횟수가 아니다
-  if (item.status === 'waiting' && item.error === new LoginRequired(item.platform).message) item.attempts = 0;
+  if (item.status === 'waiting' && item.error === new LoginRequired(item.platform).message) Object.assign(item, { attempts: 0, error: undefined });
   item.attempts++;
   const save = (patch: Partial<Q.Item>) => Object.assign(item, Q.update(item.id, { attempts: item.attempts, dns_failures: undefined, ...patch }));
   try {
     if (item.attempts > MAX_STARTS) throw new Error(`이 글을 수집하다가 ${MAX_STARTS}번 중단됐습니다`);
     // 시도 횟수를 먼저 적는다. 수집 중에 서버가 꺼지면 다음에 0부터 다시 세어 같은 글에서 계속 멈춘다
-    if (Q.get(item.id)) Q.update(item.id, { attempts: item.attempts });
+    if (Q.get(item.id)) Q.update(item.id, { attempts: item.attempts, error: item.error });
     const x = await within('글을 여는 작업', (signal) => (deps.extract ?? extract)(item, signal));
     const quality = x.wordCount < 15 && !/!\[/.test(x.markdown) ? 'partial' : 'complete';
     // 이미지는 시간 안에 받은 것까지만 저장한다. 죽은 이미지 서버 때문에 읽어 온 글까지 버리지 않는다

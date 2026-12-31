@@ -26,7 +26,8 @@ const MAX_HTML_CHARS = 12_000_000;
 const DATA_URI = /data:[\w.+-]+\/[\w.+-]+;base64,[A-Za-z0-9+/=]{2000,}/g;
 /** 영상·도표가 아닌 iframe은 거의 광고다 */
 const KEEP_FRAME = /youtube|youtu\.be|vimeo|datawrapper|flourish|tableau|codepen|spotify|soundcloud|google\.com\/maps/i;
-const IFRAME = /<iframe\b(?:[^>"']|"[^"]*"|'[^']*')*>(?:[^<]*<\/iframe>)?/gi;
+/** 코드(글에 실린 <iframe> 예제일 수 있다)와 iframe을 함께 찾아, 코드 안은 건드리지 않는다 */
+const CODE_OR_IFRAME = /(```[\s\S]*?```|`[^`\n]+`)|<iframe\b[^>]*>(?:\s*<\/iframe>)?/gi;
 
 export const words = (s: string) => s.split(/\s+/).filter(Boolean).length;
 
@@ -45,9 +46,8 @@ export function postTitle(title: string, markdown: string): string {
 export async function fromHtml(html: string, url: string): Promise<Extracted> {
   const slim = html.length > 1_000_000 ? html.replace(DATA_URI, '') : html;
   if (slim.length > MAX_HTML_CHARS) throw new Error(`페이지가 너무 큽니다(${Math.round(slim.length / 1_000_000)}MB, 상한 ${MAX_HTML_CHARS / 1_000_000}MB)`);
-  // 변환한 뒤에 지우면 글에 실린 <iframe> 코드 예제까지 지워진다. HTML에서 예제는 &lt;iframe으로 적혀 있어 걸리지 않는다
-  const r = await Defuddle(slim.replace(IFRAME, (f) => (KEEP_FRAME.test(f) ? f : '')), url, { markdown: true });
-  const markdown = (r.content || '').trim();
+  const r = await Defuddle(slim, url, { markdown: true });
+  const markdown = (r.content || '').replace(CODE_OR_IFRAME, (m, code) => (code || KEEP_FRAME.test(m) ? m : '')).trim();
   return {
     title: postTitle((r.title || '').trim(), markdown) || url,
     author: r.author || undefined,

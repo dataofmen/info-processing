@@ -152,7 +152,10 @@ test('waiting for a login never uses up the attempts of an item', async () => {
   for (let i = 0; i < 6; i++) await login();
   assert.deepEqual([Q.get(it.id).status, Q.get(it.id).attempts], ['waiting', 0]);
   Q.update(it.id, { attempts: 5 }); // 예전 판이 쌓아 둔 횟수
-  assert.equal((await captureOne(Q.get(it.id), { storeImages: noImages, extract: async () => page() })).ok, true);
+  // 다시 시도하는 도중에 서버가 꺼졌을 때 남는 모습: 다음에 0부터 다시 세지 않는다
+  let during;
+  assert.equal((await captureOne(Q.get(it.id), { storeImages: noImages, extract: async () => ((during = Q.get(it.id)), page()) })).ok, true);
+  assert.deepEqual([during.status, during.attempts, during.error], ['waiting', 1, undefined]);
 });
 
 test('a dead image server costs only its images, not the article', async () => {
@@ -260,6 +263,8 @@ test('images whose description holds brackets are stored too, and ad frames are 
   const lesson = await X.fromHtml(html.replace('</article>', '<pre><code>&lt;iframe src="https://site.example/embed"&gt;&lt;/iframe&gt;</code></pre></article>'), 'https://example.com/a');
   assert.match(lesson.markdown, /<iframe src="https:\/\/site\.example\/embed"><\/iframe>/, 'a code sample is text, not a frame');
   assert.doesNotMatch(lesson.markdown, /ads\.example/);
+  const script = await X.fromHtml(html.replace('<title>', '<script>if(document.body.innerHTML.indexOf("<iframe")>-1){}</script><title>').replace('이어지는', '"<em>이어지는</em>"'), 'https://example.com/a');
+  assert.equal(script.wordCount > 100, true, 'a script that mentions iframes does not eat the article');
   await assert.rejects(X.fromHtml(`<p>${'a'.repeat(12_100_000)}</p>`, 'https://example.com/a'), /너무 큽니다/);
 });
 
