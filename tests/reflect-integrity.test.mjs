@@ -329,10 +329,28 @@ test('promoting or retrying a text whose raw was deleted also leaves its notes a
   const a = seed(1, 'done', true);
   const up = Q.promote(a.id);
   assert.ok(up.ok && up.item.id === `${a.id}-2` && up.item.force_deep && up.message.includes(up.item.id));
+  assert.match(Q.promote(a.id).message, /아직 수집 전/, 'a second click does not queue another copy');
+  assert.ok(!Q.get(`${a.id}-3`));
   const b = seed(2, 'failed', true);
   assert.equal(Q.save(Q.recapture(b)).id, `${b.id}-2`);
   assert.equal(Q.get(b.id).status, 'done', 'retry does not pick the old item again');
   const c = seed(3, 'done', false);
   assert.equal(Q.recapture(c).id, c.id);
   for (const i of Q.all()) if (i.status === 'queued') Q.save({ ...i, status: 'done' });
+});
+
+test('a raw deleted without a commit is not missing, and a file sent again replaces the dead upload', () => {
+  const id = captured('light');
+  Q.save({ ...Q.get(id), status: 'done' });
+  fs.rmSync(path.join(K, Q.get(id).raw));
+  const r = Q.enqueue({ url: Q.get(id).url, origin: 'cli' });
+  assert.deepEqual([r.duplicate, r.item.id], [true, id], 'the next stage restores it from git');
+  git('checkout', '--', 'raw');
+
+  const up = (n) => (writeFile(path.join(root, `up-${n}.md`), '같은 내용'), path.join(root, `up-${n}.md`));
+  const first = Q.enqueue({ file: up(1), name: 'a.md', origin: 'web' }).item;
+  Q.save({ ...first, status: 'failed', error: 'ENOENT' });
+  const again = Q.enqueue({ file: up(2), name: 'a.md', forceDeep: true, origin: 'web' });
+  assert.deepEqual([again.duplicate, again.item.id, again.item.force_deep, again.item.file], [false, first.id, true, up(2)]);
+  Q.save({ ...again.item, status: 'done' });
 });

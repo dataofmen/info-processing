@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config, kpath } from './config.ts';
@@ -139,8 +140,9 @@ function restoreFromRaw(id: string): Item | null {
   };
 }
 
-/** 대기열은 원문이 있다고 하는데 파일이 지워졌는가. raw/ 폴더 자체가 없으면(저장소를 아직 안 옮김) 지워진 것으로 보지 않는다 */
-export const rawMissing = (item: Item) => !!item.raw && fs.existsSync(kpath('raw')) && !fs.existsSync(kpath(item.raw));
+/** 대기열은 원문이 있다고 하는데 파일이 지워졌는가. raw/ 폴더 자체가 없으면(저장소를 아직 안 옮김) 지워진 것으로 보지 않는다. 삭제를 커밋하지 않았으면 다음 단계가 되살리므로 역시 아니다 */
+export const rawMissing = (item: Item) =>
+  !!item.raw && fs.existsSync(kpath('raw')) && !fs.existsSync(kpath(item.raw)) && spawnSync('git', ['cat-file', '-e', `HEAD:${item.raw}`], { cwd: config.knowledgeDir, stdio: 'ignore' }).status !== 0;
 
 /** 웹 글인데 본문을 거의 못 받은 채 처리가 끝났는가. X·Threads는 원래 짧은 글이 많아 보지 않는다 */
 const capturedPoorly = (item: Item) =>
@@ -230,7 +232,7 @@ export function enqueue(input: { url?: string; file?: string; name?: string; mem
   if (existing && !again) {
     const failedCapture = existing.status === 'failed' && !existing.raw;
     if (failedCapture) existing.fetch_url = fetch_url; // 다른 형태의 주소로 다시 보냈을 수 있다
-    if (rawMissing(existing) || (failedCapture && !input.forceDeep)) {
+    if (rawMissing(existing) || (failedCapture && (!input.forceDeep || input.file))) {
       const item = recapture(existing, input.forceDeep);
       item.fetch_url = fetch_url;
       item.memo = mergeMemo(item.memo, input.memo);
@@ -298,6 +300,8 @@ export function promote(id: string): { ok: boolean; message: string; item?: Item
   if (!it) return { ok: false, message: `없음: ${id}` };
   if (!it.raw) return { ok: false, message: `아직 수집 전입니다(${it.status}). 수집이 끝난 뒤 다시 올려 주세요: ${id}`, item: it };
   if (rawMissing(it)) {
+    const newest = findByKey(it.url, null); // 이미 새 id로 다시 수집했으면 그 글을 올린다
+    if (newest && newest.id !== it.id) return promote(newest.id);
     if (it.url.startsWith('file:') && !(it.file && fs.existsSync(it.file))) return { ok: false, message: `원문이 지워졌고 올렸던 파일도 없습니다. 파일을 다시 올려 주세요: ${id}`, item: it };
     const item = save(recapture(it, true));
     notifyEnqueued();

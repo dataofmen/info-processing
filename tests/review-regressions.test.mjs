@@ -95,7 +95,8 @@ test('a particle after a closing bracket, or before more words, is not part of t
   for (const tail of ['의 글', '가 발표', '로 이동']) assert.deepEqual(urls(`https://openai.com/${tail}`), ['https://openai.com/'], tail);
   assert.deepEqual(urls('https://e.com/나\n메모'), ['https://e.com/나']);
   assert.deepEqual(urls('https://e.com/나 https://e.com/b'), ['https://e.com/나', 'https://e.com/b']);
-  for (const t of ['<https://e.com/나>', '"https://e.com/나"', '“https://e.com/나”를 저장', '<https://e.com/나|제목>', '[https://e.com/나](https://e.com/나)', 'https://e.com/나 !']) assert.deepEqual(urls(t), ['https://e.com/나'], t);
+  for (const t of ['<https://e.com/나>', '"https://e.com/나"', '“https://e.com/나”를 저장', '<https://e.com/나|제목>', '[https://e.com/나](https://e.com/나)', 'https://e.com/나 !', '(https://e.com/나) 읽어보기', '[제목](https://e.com/나) 읽기', '`https://e.com/나` 메모', '**https://e.com/나** 메모', 'https://e.com/나, 나중에 읽기', '[https://e.com/나](https://e.com/나) 메모']) assert.deepEqual(urls(t), ['https://e.com/나'], t);
+  for (const u of ['https://e.com/wiki/너와_나', 'https://e.com/entry/너와-나', 'https://e.com/w?title=너와_나']) assert.deepEqual([urls(u), urls(`(${u})`)], [[u], [u]]);
   for (const t of ['https://e.com/나 - https://e.com/b', 'https://e.com/나 (https://e.com/b)']) assert.deepEqual(urls(t), ['https://e.com/나', 'https://e.com/b'], t);
 });
 
