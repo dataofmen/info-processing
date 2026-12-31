@@ -117,6 +117,9 @@ function validateExplained(raw: string, caps: Caps, part = false) {
   };
 }
 
+/** 검수를 끝까지 받았고, 그 결과로 버린 해설 */
+class RejectedError extends Error {}
+
 /**
  * 쓰기 전 검수(D25의 검수자를 그대로 쓴다). 해설을 쓴 모델이 아닌 모델이 요약·흐름·개념 풀이의 문장마다
  * 원문이 뒷받침하는지 판정하고, 뒷받침이 확인되지 않은 문장은 코드가 지운다. 너무 많이 지워야 하면 쓰지 않는다.
@@ -130,10 +133,10 @@ export async function reviewExplained(meta: SourceMeta, body: string, e: Explain
   if (bad.size >= 2 && bad.size / sentences.length > config.limits.explainMaxCutRate) {
     // 버리기 전에 지적을 한 번 돌려주고 다시 쓰게 한다. 새 해설도 같은 문턱으로 처음부터 검수받는다
     if (fix) return reviewExplained(meta, body, await fix(r.rows.filter((_, i) => bad.has(i)).map((row) => `"${row.sentence}" — ${row.reason}`)), made);
-    throw new Error(`해설 문장 ${sentences.length}개 중 ${bad.size}개를 원문이 뒷받침하지 않음`);
+    throw new RejectedError(`해설 문장 ${sentences.length}개 중 ${bad.size}개를 원문이 뒷받침하지 않음`);
   }
   const out = bad.size ? cutSentences(e, bad) : e;
-  if (!out.summary.length || !out.flow.length) throw new Error('검수에서 요약 또는 흐름이 모두 원문 밖으로 판정됨');
+  if (!out.summary.length || !out.flow.length) throw new RejectedError('검수에서 요약 또는 흐름이 모두 원문 밖으로 판정됨');
   const loose = numbersNotInRaw(explainedProse(out).join('\n'), body);
   return { ...out, loose_numbers: loose.length ? loose : undefined, reviewed: r.provider, review: { provider: r.provider, sentences: sentences.length, cut: bad.size } };
 }
@@ -185,8 +188,9 @@ export async function explain(meta: SourceMeta, body: string, opts: { claims?: s
       return r.value;
     };
     value = await reviewExplained(meta, body, value, providers, fix).catch((e) => {
-      // 증류와 같다: 고친 모델 말고는 검수할 모델이 없으면 고치기 전 해설로 검수받는다
-      if (!polisher || !isUsageLimit(e)) throw e;
+      // 증류와 같다: 고친 해설을 검수하지 못했으면(한도·장애·남은 모델 없음) 고치기 전 해설로 검수받는다. 검수한 끝에 버린 것은 그대로 버린다
+      if (!polisher || e instanceof RejectedError) throw e;
+      log('explain: 고친 해설을 검수하지 못해 고치기 전 해설로 되돌리고 다시 검수합니다:', String(e.message).slice(0, 160));
       value = drafted;
       providers.splice(providers.indexOf(polisher), 1);
       return reviewExplained(meta, body, value, providers, fix);

@@ -274,7 +274,19 @@ function saveSchedule(statePath: string, st: ScheduleState) {
 }
 
 /**
+ * 오늘 시작했지만 끝내지 못한 슬롯의 표시: "날짜#시작한 횟수". 다른 단계가 돌고 있어 미뤘거나(0번) 도는 중에 서버가 꺼진 것(1번)은
+ * 다시 켠 뒤 돌린다. 두 번 시작하고도 끝나지 않았으면 그 슬롯이 서버를 끄는 것일 수 있어 내일로 넘긴다.
+ */
+const openKey = (key: string) => `${key}:open`;
+const starts = (st: ScheduleState, key: string, day: string) => (st[openKey(key)]?.startsWith(`${day}#`) ? Number(st[openKey(key)].slice(day.length + 1)) : -1);
+const unfinished = (st: ScheduleState, key: string, day: string) => {
+  const n = starts(st, key, day);
+  return st[key] !== day && (n === 0 || n === 1);
+};
+
+/**
  * 켤 때 지난 슬롯을 한꺼번에 돌리지 않도록 오늘 지난 슬롯은 표시만 한다.
+ * 오늘 미뤘거나 도는 중에 꺼진 슬롯은 표시하지 않아 이어서 돈다.
  * rerun에 든 슬롯은 표시를 지워, 시각이 지났으면 첫 tick에서 한 번 돈다(오래 밀린 백업).
  */
 export function initScheduleState(slots: ScheduleSlot[], statePath: string, nowDate = new Date(), rerun: string[] = []) {
@@ -282,7 +294,7 @@ export function initScheduleState(slots: ScheduleSlot[], statePath: string, nowD
   const st = readStateFile<ScheduleState>(statePath).value as ScheduleState;
   for (const [key, at] of slots) {
     if (rerun.includes(key)) delete st[key];
-    else if (hm >= at) st[key] = day;
+    else if (hm >= at && !unfinished(st, key, day)) st[key] = day;
   }
   saveSchedule(statePath, st);
   return st;
@@ -312,11 +324,19 @@ export function createScheduler(opts: {
       if (file.corrupt) saveSchedule(opts.statePath, st);
       const markDone = (key: string) => {
         st[key] = known[key] = day;
+        delete st[openKey(key)];
+        delete known[openKey(key)];
+        saveSchedule(opts.statePath, st);
+      };
+      const markOpen = (key: string, n: number) => {
+        st[openKey(key)] = known[openKey(key)] = `${day}#${n}`;
         saveSchedule(opts.statePath, st);
       };
       for (const [key, at, fn] of opts.slots) {
         if (hm >= at && st[key] !== day) {
           log(`일정 실행: ${key}`);
+          const before = Math.max(0, starts(st, key, day));
+          markOpen(key, before + 1);
           let res: unknown;
           try {
             res = await fn();
@@ -329,6 +349,7 @@ export function createScheduler(opts: {
           }
           if (isLockBusy(res)) {
             log(`일정 보류(${key}): 다른 단계 실행 중 — 다음 주기에 재시도`);
+            markOpen(key, before);
             continue;
           }
           markDone(key);

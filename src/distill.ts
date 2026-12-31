@@ -129,18 +129,19 @@ export function evidenceInRaw(quote: string, raw: string | null): boolean {
  * 글에 나온 숫자 가운데 원문에 없는 것(두 자리 이상이거나 소수). 지어낸 수치·잘못 옮긴 수치를 잡는다.
  * 단위를 바꿔 쓴 숫자(1.5 million → 150만)도 걸리므로 버리지는 않고 표시만 한다.
  */
-/** 원문의 "63.6 billion"·"3B"를 한국어 단위로 옮겼을 때 나오는 숫자(636억의 636). 단위를 정확히 옮긴 숫자는 지어낸 것이 아니다 */
+/** 원문의 "63.6 billion"·"3B"를 한국어 단위로 옮긴 표현("636억"). 단위를 정확히 옮긴 숫자는 지어낸 것이 아니다. 단위까지 맞아야 한다("8B"가 "80%"를 통과시키지 않게) */
 function koreanUnits(raw: string): Set<string> {
   const out = new Set<string>();
   const scale: Record<string, number> = { thousand: 1e3, k: 1e3, million: 1e6, m: 1e6, billion: 1e9, bn: 1e9, b: 1e9, trillion: 1e12, t: 1e12 };
-  const add = (n: number) => out.add(String(Number(n.toPrecision(12))));
+  const add = (n: number, unit = '') => out.add(`${Number(n.toPrecision(12))}${unit}`);
   for (const m of raw.replace(/(?<=\d),(?=\d)/g, '').matchAll(/(\d+(?:\.\d+)?)[ -]?(thousand|million|billion|trillion|bn|[kmbt])(?![a-z])/gi)) {
     const v = Math.round(Number(m[1]) * scale[m[2].toLowerCase()]);
-    for (const unit of [1, 1e4, 1e8, 1e12]) if (v >= unit) add(v / unit);
+    add(v);
+    for (const [unit, name] of [[1e4, '만'], [1e8, '억'], [1e12, '조']] as const) if (v >= unit) add(v / unit, name);
     // "1조 1910억"처럼 나눠 쓴 꼴
-    add(Math.floor(v / 1e12));
-    add(Math.floor((v % 1e12) / 1e8));
-    add(Math.floor((v % 1e8) / 1e4));
+    add(Math.floor(v / 1e12), '조');
+    add(Math.floor((v % 1e12) / 1e8), '억');
+    add(Math.floor((v % 1e8) / 1e4), '만');
   }
   return out;
 }
@@ -148,11 +149,15 @@ function koreanUnits(raw: string): Set<string> {
 export function numbersNotInRaw(text: string, raw: string): string[] {
   // 숫자 토큰끼리 비교한다(12가 312 안에 들어 있다고 통과하지 않게). 1,200과 1200은 같은 숫자다
   // .69와 0.69도 같은 숫자다
-  const tokens = (s: string): string[] => s.replace(/(?<=\d),(?=\d)/g, '').replace(/(?<![\d.])\.(?=\d)/g, '0.').match(/\d+(?:\.\d+)?/g) || [];
-  const known = new Set(tokens(raw));
-  for (const n of koreanUnits(raw)) known.add(n);
-  return [...new Set(tokens(text).filter((n) => (n.includes('.') || n.length >= 2) && !known.has(n)))];
+  const tokens = (s: string) => [...s.replace(/(?<=\d),(?=\d)/g, '').replace(/(?<![\d.])\.(?=\d)/g, '0.').matchAll(/(\d+(?:\.\d+)?)(?:\s?([만억조]))?/g)].map((m) => ({ n: m[1], unit: m[2] || '' }));
+  const known = new Set(tokens(raw).map((t) => t.n));
+  const scaled = koreanUnits(raw);
+  return [...new Set(tokens(text).filter(({ n, unit }) => (n.includes('.') || n.length >= 2) && !known.has(n) && !scaled.has(n + unit)).map((t) => t.n))];
 }
+
+/** 원문에 없는 뜻풀이나 해석에 붙이는 표시 */
+export const isGuess = (text: string) => /\(추정\)[.。]?$/.test(text.trim());
+export const asGuess = (text: string) => (isGuess(text) ? text : `${text.trim()} (추정)`);
 
 // ---------------- 문체·형식 규칙 ----------------
 /** 모델이 문자열 자리에 {text: "…"} 같은 객체를 주면 안의 글을 꺼낸다. 글이 없으면 빈 문자열이다("[object Object]"를 노트에 쓰지 않는다) */

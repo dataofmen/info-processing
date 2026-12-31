@@ -26,7 +26,7 @@ const MAX_HTML_CHARS = 12_000_000;
 const DATA_URI = /data:[\w.+-]+\/[\w.+-]+;base64,[A-Za-z0-9+/=]{2000,}/g;
 /** 영상·도표가 아닌 iframe은 거의 광고다 */
 const KEEP_FRAME = /youtube|youtu\.be|vimeo|datawrapper|flourish|tableau|codepen|spotify|soundcloud|google\.com\/maps/i;
-const IFRAME = /<iframe\b[^>]*>(?:\s*<\/iframe>)?/gi;
+const IFRAME = /<iframe\b(?:[^>"']|"[^"]*"|'[^']*')*>(?:[^<]*<\/iframe>)?/gi;
 
 export const words = (s: string) => s.split(/\s+/).filter(Boolean).length;
 
@@ -45,8 +45,9 @@ export function postTitle(title: string, markdown: string): string {
 export async function fromHtml(html: string, url: string): Promise<Extracted> {
   const slim = html.length > 1_000_000 ? html.replace(DATA_URI, '') : html;
   if (slim.length > MAX_HTML_CHARS) throw new Error(`페이지가 너무 큽니다(${Math.round(slim.length / 1_000_000)}MB, 상한 ${MAX_HTML_CHARS / 1_000_000}MB)`);
-  const r = await Defuddle(slim, url, { markdown: true });
-  const markdown = (r.content || '').replace(IFRAME, (f) => (KEEP_FRAME.test(f) ? f : '')).trim();
+  // 변환한 뒤에 지우면 글에 실린 <iframe> 코드 예제까지 지워진다. HTML에서 예제는 &lt;iframe으로 적혀 있어 걸리지 않는다
+  const r = await Defuddle(slim.replace(IFRAME, (f) => (KEEP_FRAME.test(f) ? f : '')), url, { markdown: true });
+  const markdown = (r.content || '').trim();
   return {
     title: postTitle((r.title || '').trim(), markdown) || url,
     author: r.author || undefined,
@@ -129,22 +130,25 @@ export async function arxivTitle(url: string, fetchFn: typeof guardedFetch = gua
   }
 }
 
-/** 올린 글 파일을 읽는다. UTF-8이 아니면 문서가 밝힌 인코딩, 없으면 옛 한국 사이트의 EUC-KR(CP949)로 푼다 */
+/** 올린 글 파일을 읽는다. 문서가 밝힌 인코딩, UTF-8, 옛 한국 사이트의 EUC-KR(CP949) 가운데 깨진 글자가 가장 적은 것으로 푼다. 글자 하나가 깨진 UTF-8 파일도 UTF-8이다 */
 export function decodeText(buf: Buffer): string {
   const [a, b] = buf;
   if (a === 0xff && b === 0xfe) return new TextDecoder('utf-16le').decode(buf);
   if (a === 0xfe && b === 0xff) return new TextDecoder('utf-16be').decode(buf);
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(buf);
-  } catch {
-    const named = buf.subarray(0, 4096).toString('latin1').match(/charset=["']?([\w-]+)/i)?.[1];
-    for (const enc of [named && !/^utf-?8$/i.test(named) ? named : 'euc-kr', 'utf-8']) {
-      try {
-        return new TextDecoder(enc).decode(buf);
-      } catch {}
-    }
-    return buf.toString('utf8');
+  } catch {}
+  const named = buf.subarray(0, 4096).toString('latin1').match(/charset=["']?([\w-]+)/i)?.[1];
+  let best = { text: '', broken: Infinity };
+  for (const enc of [named, 'utf-8', 'euc-kr']) {
+    if (!enc) continue;
+    try {
+      const text = new TextDecoder(enc).decode(buf);
+      const broken = text.split('\uFFFD').length - 1;
+      if (broken < best.broken) best = { text, broken };
+    } catch {} // 모르는 인코딩 이름
   }
+  return best.text;
 }
 
 function safeHttpSource(v: unknown): string | undefined {

@@ -32,10 +32,10 @@ const { config, kpath } = await import('../src/config.ts');
 const { initKnowledge } = await import('../src/init.ts');
 const Q = await import('../src/queue.ts');
 const X = await import('../src/capture/extract.ts');
-const { imageUrls } = await import('../src/capture/assets.ts');
+const { imageUrls, storeImages } = await import('../src/capture/assets.ts');
 const { assertArticle, captureOne, runCapture } = await import('../src/stages/capture.ts');
 const { sourceLabel } = await import('../src/notify-text.ts');
-const { gotoFailure, ProfileBusy } = await import('../src/capture/browser.ts');
+const { context, download, gotoFailure, LoginRequired, ProfileBusy } = await import('../src/capture/browser.ts');
 const { runProcess } = await import('../src/stages/process.ts');
 const { commitAssetsBestEffort } = await import('../src/pipeline.ts');
 const { readDoc } = await import('../src/util.ts');
@@ -146,6 +146,43 @@ test('an attempt is recorded before the work starts, so an item that kills the s
   assert.equal(Q.get(killer.id).status, 'failed');
 });
 
+test('waiting for a login never uses up the attempts of an item', async () => {
+  const it = add();
+  const login = () => captureOne(Q.get(it.id), { extract: async () => { throw new LoginRequired('web'); } });
+  for (let i = 0; i < 6; i++) await login();
+  assert.deepEqual([Q.get(it.id).status, Q.get(it.id).attempts], ['waiting', 0]);
+  Q.update(it.id, { attempts: 5 }); // 예전 판이 쌓아 둔 횟수
+  assert.equal((await captureOne(Q.get(it.id), { storeImages: noImages, extract: async () => page() })).ok, true);
+});
+
+test('a dead image server costs only its images, not the article', async () => {
+  const it = add();
+  const png = await (await import('sharp')).default({ create: { width: 64, height: 64, channels: 3, background: '#888', noise: { type: 'gaussian', mean: 128, sigma: 60 } } }).png().toBuffer();
+  const markdown = `${'본문 '.repeat(200)}\n\n![](https://ok.example/a.png)\n\n![](https://dead.example/b.png)\n\n![](https://ok.example/c.png)`;
+  const asked = [];
+  const dl = (u) => (asked.push(u), u.includes('dead') ? new Promise(() => {}) : Promise.resolve({ buf: png, type: 'image/png' }));
+  const r = await captureOne(Q.get(it.id), { extract: async () => page({ markdown }), storeImages: (id, md, t, o) => storeImages(id, md, t, { ...o, download: dl }) });
+  assert.equal(r.ok, true);
+  assert.equal(r.assets.length, 1);
+  assert.deepEqual(asked, ['https://ok.example/a.png', 'https://dead.example/b.png'], 'nothing is started after the limit');
+  const { data, body } = readDoc(kpath(Q.get(it.id).raw));
+  assert.equal(data.images.length, 1);
+  assert.match(body, /\/assets\/.*img-01\.webp/);
+  assert.match(body, /https:\/\/dead\.example\/b\.png/);
+  assert.match(body, /https:\/\/ok\.example\/c\.png/);
+  assert.ok(JSON.parse(fs.readFileSync(kpath('ops', 'image-map.json'), 'utf8'))[data.images[0]], 'the stored image is on the map');
+});
+
+test('work given up for taking too long cannot open a new browser', async () => {
+  let signal;
+  const it = add();
+  await captureOne(Q.get(it.id), { extract: (_i, s) => ((signal = s), new Promise(() => {})) });
+  assert.equal(signal.aborted, true);
+  await assert.rejects(context(true, signal), { name: 'AbortError' });
+  await assert.rejects(download('https://example.com/x.png', signal), { name: 'AbortError' });
+  assert.equal(fs.existsSync(path.join(tmp, 'p', 'SingletonLock')), false);
+});
+
 test('a browser profile held by the login window postpones the run without using up attempts', async () => {
   const a = add(), b = add();
   let calls = 0;
@@ -188,6 +225,11 @@ test('uploaded files are decoded by their real encoding and line endings', () =>
   assert.match(X.decodeText(euc), /한글/);
   assert.equal(X.decodeText(Buffer.from([0xc7, 0xd1, 0xb1, 0xdb])), '한글');
   assert.equal(X.decodeText(Buffer.from('한글')), '한글');
+  // 글자 하나가 깨진 UTF-8은 UTF-8이다. UTF-8이라고 적힌 EUC-KR 파일은 EUC-KR이다
+  const broken = Buffer.concat([Buffer.from('한글 문서이다. '.repeat(20)), Buffer.from([0xff]), Buffer.from(' 끝이다.')]);
+  assert.match(X.decodeText(broken), /^한글 문서이다\. .*끝이다\.$/);
+  assert.match(X.decodeText(Buffer.concat([Buffer.from('<meta charset="utf-8">'), broken])), /한글 문서이다\./);
+  assert.match(X.decodeText(Buffer.concat([Buffer.from('<meta charset="utf-8">'), Buffer.from([0xc7, 0xd1, 0xb1, 0xdb])])), /한글/);
   const clip = '---\ntitle: 클립\nsource: https://example.com/c\nauthor: 홍\n---\n본문이다.\n';
   for (const t of [clip, `\uFEFF${clip}`, clip.replace(/\n/g, '\r\n')]) {
     const x = X.fromClipperMd(t);
@@ -215,6 +257,9 @@ test('images whose description holds brackets are stored too, and ad frames are 
   const html = `<html><head><title>글</title></head><body><article><h1>글</h1><p>${'본문 문장이다. '.repeat(60)}</p><iframe src="https://ads.example.com/x"></iframe><p>${'이어지는 문장이다. '.repeat(40)}</p></article></body></html>`;
   const x = await X.fromHtml(html, 'https://example.com/a');
   assert.doesNotMatch(x.markdown, /ads\.example/);
+  const lesson = await X.fromHtml(html.replace('</article>', '<pre><code>&lt;iframe src="https://site.example/embed"&gt;&lt;/iframe&gt;</code></pre></article>'), 'https://example.com/a');
+  assert.match(lesson.markdown, /<iframe src="https:\/\/site\.example\/embed"><\/iframe>/, 'a code sample is text, not a frame');
+  assert.doesNotMatch(lesson.markdown, /ads\.example/);
   await assert.rejects(X.fromHtml(`<p>${'a'.repeat(12_100_000)}</p>`, 'https://example.com/a'), /너무 큽니다/);
 });
 
@@ -276,6 +321,20 @@ test("a '!' sent while an item is being summarized lightly restarts it as deep",
   assert.notEqual(prompts[0], prompts[1], 'the second pass uses the deep instructions');
   assert.equal(Q.get(it.id).status, 'reduced');
   assert.equal(execFileSync('git', ['log', '--oneline', '--', `notes/sources/${it.id}.md`], { cwd: config.knowledgeDir, encoding: 'utf8' }).trim().split('\n').length, 1, 'written once');
+});
+
+test('a memo sent while a resumed item is being written is not promised', async () => {
+  const it = await captured();
+  Q.update(it.id, { status: 'waiting', waiting_stage: 'triaged', tier: 'light', error: '사용량 제한' });
+  assert.equal(Q.enqueue({ url: Q.get(it.id).url, memo: '기다리는 동안', origin: 'telegram' }).memo, 'added');
+  let during;
+  onPrompt = () => void (during ??= Q.enqueue({ url: Q.get(it.id).url, memo: '쓰는 동안', origin: 'telegram' }).memo);
+  reply = () => light;
+  await runProcess();
+  onPrompt = () => {};
+  assert.equal(during, 'ignored');
+  assert.equal(Q.get(it.id).status, 'reduced');
+  assert.match(fs.readFileSync(kpath('notes', 'sources', `${it.id}.md`), 'utf8'), /기다리는 동안/);
 });
 
 test('an original without any text is kept but not turned into notes', async () => {

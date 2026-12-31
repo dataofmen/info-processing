@@ -353,6 +353,39 @@ test('slots already past today are not replayed after a restart, except an overd
   assert.deepEqual(P.initScheduleState(slots, statePath, now, ['backup']), { 'process-noon': '2026-12-24', late: '2026-12-23' });
 });
 
+test('a slot put off by a busy lock or cut short by a restart runs after the restart, but only once', async () => {
+  reset();
+  const statePath = path.join(config.stateDir, 'schedule.json');
+  const now = () => new Date(2026, 11, 24, 12, 5);
+  const boot = async (fn) => {
+    const slots = [['old', '05:00', async () => assert.fail('a slot missed while off is not replayed')], ['noon', '12:00', fn]];
+    const sched = P.createScheduler({ slots, statePath, initial: P.initScheduleState(slots, statePath, now()), hasQueued: () => false, runCapture: async () => {}, now });
+    await Promise.race([sched.tick(), new Promise((r) => setTimeout(r, 50))]);
+  };
+  const before = () => write(statePath, JSON.stringify({ old: '2026-12-23', noon: '2026-12-23' }));
+  let runs = 0;
+  const killed = async () => (runs++, new Promise(() => {}));
+  const start = async (fn) => { // 12시 전에 켜져 있던 서버
+    before();
+    const sched = P.createScheduler({ slots: [['noon', '12:00', fn]], statePath, hasQueued: () => false, runCapture: async () => {}, now });
+    await Promise.race([sched.tick(), new Promise((r) => setTimeout(r, 50))]);
+  };
+  await logs(async () => {
+    await start(async () => ({ ran: false }));
+    await boot(async () => void runs++);
+    assert.equal(runs, 1, 'put off, then run');
+    await boot(async () => void runs++);
+    assert.equal(runs, 1, 'finished');
+    assert.deepEqual(JSON.parse(fs.readFileSync(statePath, 'utf8')), { old: '2026-12-24', noon: '2026-12-24' });
+
+    runs = 0;
+    await start(killed);
+    await boot(killed);
+    await boot(killed);
+    assert.equal(runs, 2, 'a slot that keeps killing the server is left for tomorrow');
+  });
+});
+
 test('looking for the last backup cannot freeze the caller', async () => {
   reset();
   assert.equal(await latestBackupSafe(), null);

@@ -50,22 +50,32 @@ function chromePid(): number {
   }
 }
 
-export async function context(headless = true): Promise<BrowserContext> {
+/** signal이 끝난 작업은 브라우저를 얻지 못한다. 시간이 지나 버려진 작업이 새 Chrome을 띄워 남기지 않게 한다 */
+export async function context(headless = true, signal?: AbortSignal): Promise<BrowserContext> {
+  signal?.throwIfAborted();
   if (ctx) return ctx;
   ensureDir(config.browserProfile);
   if (profileInUse()) throw new ProfileBusy();
   allowHttpSites(config.browserProfile);
-  ctx = await chromium.launchPersistentContext(config.browserProfile, {
+  const proxy = { server: await guardProxy() };
+  signal?.throwIfAborted();
+  const opened = await chromium.launchPersistentContext(config.browserProfile, {
     channel: 'chrome',
     headless,
     viewport: { width: 1280, height: 1800 },
     locale: 'ko-KR',
     args: ['--disable-blink-features=AutomationControlled'],
     // 모든 연결을 공개 주소 검사 프록시로 보낸다(리다이렉트·하위 요청·DNS rebinding 포함)
-    proxy: { server: await guardProxy() },
+    proxy,
   }).catch((e) => {
     throw /ProcessSingleton|SingletonLock|profile.*in use/i.test(String(e?.message)) ? new ProfileBusy() : e;
   });
+  // 뜨는 동안 시간이 지났으면 closeBrowser가 이 창을 보지 못했다
+  if (signal?.aborted) {
+    await opened.close().catch(() => {});
+    signal.throwIfAborted();
+  }
+  ctx = opened;
   return ctx;
 }
 
@@ -161,8 +171,8 @@ export type Rendered = { html: string; finalUrl: string; contentType: string };
 
 const siteOf = (u: string) => new URL(u).hostname.split('.').slice(-2).join('.');
 
-export async function render(url: string, platform: string): Promise<Rendered> {
-  const c = await context();
+export async function render(url: string, platform: string, signal?: AbortSignal): Promise<Rendered> {
+  const c = await context(true, signal);
   const page = await c.newPage();
   // 글이 열린 뒤 스크립트가 다른 문서로 옮기면 그 문서의 응답 상태도 봐야 한다
   let lastStatus = 0;
@@ -204,12 +214,12 @@ export async function render(url: string, platform: string): Promise<Rendered> {
 }
 
 /** 쿠키가 필요한 이미지·PDF를 브라우저 세션으로 받는다 */
-export async function download(url: string): Promise<{ buf: Buffer; type: string }> {
+export async function download(url: string, signal?: AbortSignal): Promise<{ buf: Buffer; type: string }> {
   assertPublicUrl(url);
-  const r = await guardedFetch(url, { headers: { 'user-agent': 'Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/140 Safari/537.36' } }).catch(() => null);
+  const r = await guardedFetch(url, { headers: { 'user-agent': 'Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/140 Safari/537.36' }, signal }).catch(() => null);
   if (r && r.status >= 200 && r.status < 300) return { buf: r.body, type: String(r.headers['content-type'] || '') };
   // 로그인 쿠키가 필요한 경우: 브라우저 세션으로 받는다. 이 요청도 컨텍스트의 검사 프록시를 거친다
-  const c = await context();
+  const c = await context(true, signal);
   const res = await c.request.get(url, { timeout: 30000 });
   if (!res.ok()) throw new Error(`다운로드 실패 ${res.status()} ${url}`);
   assertPublicUrl(res.url());

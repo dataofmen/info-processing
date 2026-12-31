@@ -218,3 +218,19 @@ test('text rules: objects, decimals, units, sentence length and made-up titles',
   assert.equal(sourceTitle({ title: 'Post by @kim on X', platform: 'x' }, '실패를 먼저 읽는 평가법'), '실패를 먼저 읽는 평가법 (@kim)');
   assert.equal(sourceTitle({ title: '원래 제목', platform: 'web' }, '지은 제목'), '원래 제목');
 });
+
+test('a commit by another stage that touched the source note is not taken for a finished reduce', async () => {
+  const id = captured('light');
+  const base = git('rev-parse', 'HEAD');
+  const note = path.join(K, `notes/sources/${id}.md`);
+  writeFile(note, stringifyDoc({ type: 'source', title: '글', claims: [] }, '# 글'));
+  gitCommit(K, `explain(agy): ${id}`);
+  Q.save({ ...Q.get(id), reduce_base: base });
+  replies = [reduced('')];
+  replies[0].no_claims_reason = '주장이 없다';
+  prompts.length = 0;
+  assert.equal(await runProcess(), 1);
+  assert.equal(prompts.length, 1, 'the model is asked');
+  assert.equal(Q.get(id).status, 'reduced');
+  Q.save({ ...Q.get(id), status: 'done' });
+});

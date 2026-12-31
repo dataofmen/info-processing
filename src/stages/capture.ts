@@ -73,7 +73,7 @@ const safeDecode = (s: string) => {
   }
 };
 
-async function extract(item: Q.Item): Promise<Extracted & { pdf?: string; source?: string }> {
+async function extract(item: Q.Item, signal?: AbortSignal): Promise<Extracted & { pdf?: string; source?: string }> {
   if (item.file) {
     const buf = fs.readFileSync(item.file);
     const name = path.basename(item.file);
@@ -85,11 +85,11 @@ async function extract(item: Q.Item): Promise<Extracted & { pdf?: string; source
   const url = Q.fetchUrl(item);
   await assertPublicHost(url);
   if (item.platform === 'pdf') {
-    return await fetchPdf(item.id, url, safeDecode(path.basename(new URL(url).pathname)).replace(/\.pdf$/i, ''));
+    return await fetchPdf(item.id, url, safeDecode(path.basename(new URL(url).pathname)).replace(/\.pdf$/i, ''), signal);
   }
   if (item.platform === 'x') {
     try {
-      const r = await render(url, 'x');
+      const r = await render(url, 'x', signal);
       const x = await fromHtml(r.html, r.finalUrl);
       if (x.wordCount >= 5) return x;
     } catch (e) {
@@ -97,16 +97,16 @@ async function extract(item: Q.Item): Promise<Extracted & { pdf?: string; source
     }
     return await fromFxTwitter(url);
   }
-  if (await isPdf(url)) return await fetchPdf(item.id, url, url);
-  const r = await render(url, item.platform);
-  if (/application\/pdf/.test(r.contentType)) return await fetchPdf(item.id, url, url);
+  if (await isPdf(url)) return await fetchPdf(item.id, url, url, signal);
+  const r = await render(url, item.platform, signal);
+  if (/application\/pdf/.test(r.contentType)) return await fetchPdf(item.id, url, url, signal);
   const x = await fromHtml(r.html, r.finalUrl);
   assertArticle(x, item.platform);
   return x;
 }
 
-async function fetchPdf(id: string, url: string, fallbackTitle: string) {
-  const { buf } = await download(url);
+async function fetchPdf(id: string, url: string, fallbackTitle: string, signal?: AbortSignal) {
+  const { buf } = await download(url, signal);
   const x = fromPdf(buf, fallbackTitle);
   return { ...x, title: (await arxivTitle(url)) ?? x.title, pdf: storeFile(id, buf, 'source.pdf') };
 }
@@ -116,15 +116,18 @@ export type CaptureOneResult = { ok: boolean; assets: string[]; halt?: boolean }
 export type RunCaptureResult = { captured: number; assets: string[] };
 
 export async function captureOne(item: Q.Item, deps: { extract?: typeof extract; storeImages?: typeof storeImages } = {}): Promise<CaptureOneResult> {
+  // 로그인을 기다린 횟수는 이 글을 읽다가 실패한 횟수가 아니다
+  if (item.status === 'waiting' && item.error === new LoginRequired(item.platform).message) item.attempts = 0;
   item.attempts++;
   const save = (patch: Partial<Q.Item>) => Object.assign(item, Q.update(item.id, { attempts: item.attempts, dns_failures: undefined, ...patch }));
   try {
     if (item.attempts > MAX_STARTS) throw new Error(`이 글을 수집하다가 ${MAX_STARTS}번 중단됐습니다`);
     // 시도 횟수를 먼저 적는다. 수집 중에 서버가 꺼지면 다음에 0부터 다시 세어 같은 글에서 계속 멈춘다
     if (Q.get(item.id)) Q.update(item.id, { attempts: item.attempts });
-    const x = await within('글을 여는 작업', () => (deps.extract ?? extract)(item));
+    const x = await within('글을 여는 작업', (signal) => (deps.extract ?? extract)(item, signal));
     const quality = x.wordCount < 15 && !/!\[/.test(x.markdown) ? 'partial' : 'complete';
-    const { markdown, images } = await within('이미지를 받는 작업', (signal) => (deps.storeImages ?? storeImages)(item.id, x.markdown, x.title, { signal }));
+    // 이미지는 시간 안에 받은 것까지만 저장한다. 죽은 이미지 서버 때문에 읽어 온 글까지 버리지 않는다
+    const { markdown, images } = await (deps.storeImages ?? storeImages)(item.id, x.markdown, x.title, { signal: AbortSignal.timeout(config.limits.captureMs) });
     const writtenAssets = [...images, ...(x.pdf ? [x.pdf] : [])];
     const rel = path.join('raw', item.id.slice(0, 4), item.id.slice(4, 6), `${item.id}.raw.md`);
     const commitPaths = images.length ? [rel, 'ops/image-map.json'] : [rel];
@@ -161,6 +164,7 @@ export async function captureOne(item: Q.Item, deps: { extract?: typeof extract;
     return { ok: true, assets: writtenAssets };
   } catch (e: any) {
     if (e instanceof LoginRequired) {
+      item.attempts--;
       save({ status: 'waiting', waiting_stage: 'queued', error: e.message });
       if (!loginAlerted.has(e.platform)) {
         loginAlerted.add(e.platform);

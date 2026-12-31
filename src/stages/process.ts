@@ -13,7 +13,7 @@ import { polishReduced } from './polish.ts';
 import { notify } from '../notify.ts';
 import { outageMessage, processedMessage, type Links, type NotifyMessage, type SourceInfo } from '../notify-text.ts';
 import { WRITING_RULES, lintProse } from '../writing.ts';
-import { DISTILL_VERSION, MAX_QUOTE, evidenceInRaw, flat, polite, safe, forLlm, isClaimSentence, lintClaim, mainLength, maxClaims, normalizeClaim, numbersNotInRaw, renderClaim, splitForLlm, type Claim, type Quote } from '../distill.ts';
+import { DISTILL_VERSION, MAX_QUOTE, asGuess, evidenceInRaw, flat, isGuess, polite, safe, forLlm, isClaimSentence, lintClaim, mainLength, maxClaims, normalizeClaim, numbersNotInRaw, renderClaim, splitForLlm, type Claim, type Quote } from '../distill.ts';
 
 function selfFile(name: string) {
   const p = kpath('self', name);
@@ -209,6 +209,7 @@ function validateReduced(deep: boolean, max: number, raw: string, part = false) 
         continue;
       }
       const problems = lintClaim(claim);
+      claim.terms = claim.terms?.map((t) => (isGuess(t.text) || !numbersNotInRaw(t.text, raw).length ? t : { ...t, text: asGuess(t.text) }));
       const loose = numbersNotInRaw(`${claim.title}\n${claim.body}`, raw);
       if (loose.length) {
         claim.loose_numbers = loose;
@@ -286,9 +287,10 @@ export async function distill(meta: SourceMeta, body: string, deep: boolean, ord
   if (deep && value.claims.length && config.limits.reviewOnDistill) {
     try {
       const rv = await reviewClaims(meta, body, value.claims, providers, order).catch((e) => {
-        // 고친 모델은 검수를 맡지 못한다. 그래서 남은 검수 모델이 모두 한도면, 글을 미루는 대신 고치기 전 글로 돌아가 그 모델에게 검수받는다
-        if (!polisher || !isUsageLimit(e)) throw e;
-        log('reduce: 검수 모델 사용량 제한 — 읽어 보고 고치기를 되돌리고 다시 검수합니다');
+        // 고친 모델은 검수를 맡지 못한다. 그래서 어떤 이유로든 검수가 끝나지 못하면(한도·장애·남은 모델 없음),
+        // 고치기 전 글로 돌아가 그 모델까지 검수를 맡긴다. 이것도 실패하면 검수받지 않은 고친 글이 아니라 처음 쓴 글이 남는다
+        if (!polisher) throw e;
+        log('reduce: 고친 글을 검수하지 못해 고치기 전 글로 되돌리고 다시 검수합니다:', String(e.message).slice(0, 160));
         Object.assign(value, drafted);
         providers.splice(providers.indexOf(polisher), 1);
         return reviewClaims(meta, body, value.claims, providers, order);
@@ -338,7 +340,9 @@ ${text}
  */
 export async function reviewClaims(meta: SourceMeta, body: string, claims: Claim[], made: string[], order = config.llm.reduce): Promise<{ claims: Claim[]; stats: ReviewStats }> {
   const text = forLlm(body).slice(0, config.limits.rawCharsForLlm * config.limits.reduceChunks);
-  const asNotes = (cs: Claim[]) => cs.map((c) => ({ name: c.title, titleFirst: true, sentences: [c.title, ...splitSentences(c.body)] }));
+  // (추정)이 붙지 않은 용어 풀이도 원문이 말한 뜻인지 함께 묻는다. 문장 순서는 제목, 본문, 용어 풀이다
+  const plainTerms = (c: Claim) => (c.terms || []).filter((t) => !isGuess(t.text));
+  const asNotes = (cs: Claim[]) => cs.map((c) => ({ name: c.title, titleFirst: true, sentences: [c.title, ...splitSentences(c.body), ...plainTerms(c).map((t) => `[용어 풀이] ${t.term}: ${t.text}`)] }));
   const first = await judgeNotes(String(meta.title), body, asNotes(claims), made, config.llm.review).catch((error: Error) => {
     if (isUsageLimit(error)) throw error;
     throw new InitialReviewError(error.message, { cause: error });
@@ -350,7 +354,7 @@ export async function reviewClaims(meta: SourceMeta, body: string, claims: Claim
     return cs.map((c) => {
       const n = 1 + splitSentences(c.body).length;
       const mine = rows.slice(at, at + n);
-      at += n;
+      at += n + plainTerms(c).length;
       return mine;
     });
   };
@@ -359,6 +363,12 @@ export async function reviewClaims(meta: SourceMeta, body: string, claims: Claim
   // 검수가 끝까지 성공했을 때만 표시가 남도록, 받은 주장은 고치지 않고 사본에 적는다
   const stamp = (c: Claim, by: string): Claim => ({ ...c, reviewed: by });
   const firstRows = perClaim(first.rows, claims);
+  // 원문이 말하지 않은 용어 풀이는 지우지 않고 (추정)을 붙인다. 읽는 데는 필요하지만 원문이 한 말로 보이면 안 된다
+  let row = 0;
+  claims = claims.map((c) => {
+    row += 1 + splitSentences(c.body).length;
+    return c.terms ? { ...c, terms: c.terms.map((t) => (isGuess(t.text) || first.rows[row++].verdict === 'supported' ? t : { ...t, text: asGuess(t.text) })) } : c;
+  });
   const flagged = claims.map((claim, i) => {
     const issues = bad(firstRows[i]).map(({ sentence, reason }) => ({ sentence, reason }));
     if (!isClaimSentence(claim.title) && firstRows[i][0].verdict === 'supported') {
@@ -570,13 +580,13 @@ const headOf = (): string | undefined => {
   }
 };
 
-/** 커밋 직전에 적어 둔 지점(reduce_base) 뒤로 이 글의 출처 노트가 커밋됐으면 그 결과를 돌려준다 */
+/** 커밋 직전에 적어 둔 지점(reduce_base) 뒤로 이 글의 증류 커밋이 있으면 그 결과를 돌려준다. 해설·주제 단계도 출처 노트를 고쳐 커밋하므로 커밋 제목까지 본다 */
 function committedReduce(item: Q.Item): { tier?: Q.Tier; claims: number } | undefined {
   const file = kpath('notes', 'sources', `${item.id}.md`);
   if (!item.reduce_base || !/^[0-9a-f]{7,64}$/.test(item.reduce_base) || !fs.existsSync(file)) return undefined;
   try {
-    const since = execFileSync('git', ['log', '--format=%H', `${item.reduce_base}..HEAD`, '--', `notes/sources/${item.id}.md`], { cwd: config.knowledgeDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-    if (!since.trim()) return undefined;
+    const since = execFileSync('git', ['log', '--format=%s', `${item.reduce_base}..HEAD`, '--', `notes/sources/${item.id}.md`], { cwd: config.knowledgeDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    if (!since.split('\n').some((s) => s.startsWith('reduce(') && s.includes(`): ${item.id} [`))) return undefined;
   } catch {
     return undefined;
   }
@@ -616,6 +626,8 @@ export async function runProcess() {
         log(`reduce ${item.id}: 이미 커밋된 결과가 있어 상태만 맞춥니다(노트 ${saved.claims}개)`);
         continue;
       }
+      // 대기였던 글도 지금부터는 처리 중이다. 이 뒤에 온 메모는 노트에 들어가지 못하므로 '추가했습니다'라고 답하지 않게 한다
+      if (item.status === 'waiting') save({ status: 'triaged', waiting_stage: undefined });
       const deep = item.tier === 'deep';
       const raw = rawText(item);
       const r = await distill({ ...raw.data, memo: item.memo }, raw.body, deep);

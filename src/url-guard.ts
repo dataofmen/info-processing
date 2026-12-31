@@ -128,7 +128,7 @@ export type GuardedResponse = { status: number; url: string; headers: http.Incom
  */
 export async function guardedFetch(
   input: string,
-  opts: { method?: string; headers?: Record<string, string>; maxRedirects?: number; timeoutMs?: number; totalMs?: number; maxBytes?: number } = {},
+  opts: { method?: string; headers?: Record<string, string>; maxRedirects?: number; timeoutMs?: number; totalMs?: number; maxBytes?: number; signal?: AbortSignal } = {},
 ): Promise<GuardedResponse> {
   const { method = 'GET', maxRedirects = 5, timeoutMs = 30000, totalMs = 240_000, maxBytes = 200 * 1024 * 1024 } = opts;
   const deadline = Date.now() + totalMs;
@@ -136,7 +136,7 @@ export async function guardedFetch(
   for (let hop = 0; ; hop++) {
     const r = await new Promise<GuardedResponse>((resolve, reject) => {
       const lib = url.protocol === 'https:' ? https : http;
-      const req = lib.request(url, { method, headers: { 'accept-encoding': 'identity', ...opts.headers }, lookup: safeLookup as any, timeout: timeoutMs }, (res) => {
+      const req = lib.request(url, { method, headers: { 'accept-encoding': 'identity', ...opts.headers }, lookup: safeLookup as any, timeout: timeoutMs, signal: opts.signal }, (res) => {
         const chunks: Buffer[] = [];
         let size = 0;
         const redirect = (res.statusCode || 0) >= 300 && (res.statusCode || 0) < 400 && res.headers.location;

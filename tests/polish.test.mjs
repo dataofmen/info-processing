@@ -78,21 +78,71 @@ test('a concept whose defining first sentence is cut disappears instead of leavi
   assert.equal(cutSentences(v, new Set()).concepts.length, 2);
 });
 
-test('when only the polisher could review and the others are limited, the draft is reviewed instead of waiting', async () => {
-  const { distill } = await import('../src/stages/process.ts');
-  const { config } = await import('../src/config.ts');
-  const RAW2 = 'The team tested 40 agents on repair tasks. Pass rate rose from 52 to 79 percent after the change. '.repeat(20);
-  const claim = { title: '에이전트의 과제 통과율이 52%에서 79%로 올랐다', body: '연구진이 에이전트 40개를 시험했더니 통과율이 52%에서 79%로 올랐다.', context: '연구진이 에이전트 40개에게 수리 과제를 맡긴 시험의 결과다.', evidence: '데이터', quotes: [{ text: 'Pass rate rose from 52 to 79 percent', gloss: '통과율이 52%에서 79%로 올랐다는 뜻이다.' }], limits: [], question: '왜 올랐는가?' };
-  fs.writeFileSync(path.join(bin, 'claude'), `#!${process.execPath}\nprocess.stdin.resume();process.stdin.on('end',()=>{process.stdout.write('usage limit reached');process.exit(1)});\n`, { mode: 0o755 });
-  fs.writeFileSync(path.join(bin, 'agy'), `#!${process.execPath}
-let p='';process.stdin.on('data',d=>p+=d).on('end',()=>{p+=process.argv.join(' ');
-if(p.includes('까다로운 첫 독자'))return process.stdout.write(JSON.stringify({fixes:[{n:1,text:'고친 요약이다.'}],terms:[]}));
-if(process.argv.join(' ').includes('neon'))return process.stdout.write('{"error":"검수 응답 아님"}');
-process.stdout.write(JSON.stringify({title:'시험 결과',summary:['에이전트 40개를 시험한 글이다.'],why_saved:'참고하려고 저장했다.',quotes:[],tags:['x'],claims:[${JSON.stringify(claim)}]}))});`, { mode: 0o755 });
+// ---------------- 고친 뒤의 검수 ----------------
+const RAW2 = 'The team tested 40 agents on repair tasks. Pass rate rose from 52 to 79 percent after the change. '.repeat(20);
+const DRAFT = '에이전트 40개를 시험한 글이다.';
+const claim = { title: '에이전트의 과제 통과율이 52%에서 79%로 올랐다', body: '연구진이 에이전트 40개를 시험했더니 통과율이 52%에서 79%로 올랐다.', context: '연구진이 에이전트 40개에게 수리 과제를 맡긴 시험의 결과다.', evidence: '데이터', quotes: [{ text: 'Pass rate rose from 52 to 79 percent', gloss: '통과율이 52%에서 79%로 올랐다는 뜻이다.' }], limits: [], question: '왜 올랐는가?' };
+const explained = { summary: [DRAFT], concepts: [], flow: [{ heading: '시험', text: '연구진은 에이전트 40개를 시험했다.' }], evidence: [{ quote: 'Pass rate rose from 52 to 79 percent', gloss: '통과율이 올랐다.' }], implications: [] };
+/**
+ * agy와 claude를 흉내 낸다. down에 든 쪽은 그 방식으로 실패한다.
+ * agy의 neon 모델은 읽어 보고 고치기와 검수를, 나머지는 쓰기를 맡는다. judge는 검수에서 거절할 말이다.
+ */
+const models = ({ down = {}, reject = '', terms = [], neonJudges = true } = {}) => {
+  const body = (name) => `#!${process.execPath}
+let p='';process.stdin.on('data',d=>p+=d).on('error',()=>{}).on('end',()=>{p+=process.argv.join(' ');
+const down=${JSON.stringify(down[name] || '')};const neon=process.argv.join(' ').includes('neon');
+if(down&&!neon){process.stdout.write(down);process.exit(1)}
+const say=(v)=>process.stdout.write(JSON.stringify(v));
+if(p.includes('까다로운 첫 독자'))return say({fixes:[{n:1,text:'고친 요약이다.'}],terms:[]});
+if(p.includes('저장소의 검수자입니다')){
+  if(neon&&!${neonJudges})return process.stdout.write('{"error":"검수 응답 아님"}');
+  const part=p.split('## 검수할 문장')[1].split('## 원문:')[0];
+  return say({notes:part.split('### 노트 ').slice(1).map((b,i)=>({note:i+1,sentences:[...b.matchAll(/^(\\d+)\\. (.*)$/gm)].map((m)=>{const ok=!${JSON.stringify(reject)}||!m[2].includes(${JSON.stringify(reject)});return {n:Number(m[1]),supported:ok,scope:'match',quote:ok?'Pass rate rose from 52 to 79 percent':'',reason:ok?'':'없음'}})}))});
+}
+if(p.includes('"flow"'))return say(${JSON.stringify(explained)});
+say({title:'시험 결과',summary:[${JSON.stringify(DRAFT)}],why_saved:'참고하려고 저장했다.',quotes:[],tags:['x'],claims:[${JSON.stringify({ ...claim, terms })}]});});`;
+  for (const name of ['agy', 'claude']) fs.writeFileSync(path.join(bin, name), body(name), { mode: 0o755 });
+};
+const { distill } = await import('../src/stages/process.ts');
+const { explain } = await import('../src/stages/explain.ts');
+const { config } = await import('../src/config.ts');
+const setup = (o) => {
+  models(o);
   Object.assign(config.limits, { polishOnDistill: true, reviewOnDistill: true });
   config.llm.polish = ['agy:gemini-4-neon-medium'];
   config.llm.review = ['claude', 'agy:gemini-4-neon-medium'];
+};
+
+test('when the polished text cannot be reviewed for any reason, the draft is reviewed by the polisher instead', async () => {
+  const cases = {
+    limit: [['agy'], { claude: 'usage limit reached' }],
+    outage: [['agy'], { claude: 'not logged in' }],
+    'claude wrote it': [['claude'], {}],
+  };
+  for (const [name, [order, down]] of Object.entries(cases)) {
+    setup({ down });
+    // 재증류(strict)도 실패하지 않아야 한다
+    const r = await distill({ title: 't' }, RAW2, true, order, true);
+    assert.equal(r.value.summary[0], DRAFT, name);
+    assert.equal(r.provider, order[0], name);
+    assert.equal(r.value.claims[0].reviewed, 'agy:gemini-4-neon-medium', name);
+    const e = await explain({ title: 't' }, RAW2, { order });
+    assert.deepEqual([e.value.summary[0], e.value.reviewed, e.provider], [DRAFT, 'agy:gemini-4-neon-medium', order[0]], name);
+  }
+});
+
+test('when nobody can review, the unreviewed polished text is not what gets written', async () => {
+  setup({ down: { claude: 'usage limit reached' }, neonJudges: false });
   const r = await distill({ title: 't' }, RAW2, true, ['agy']);
-  assert.equal(r.value.summary[0], '에이전트 40개를 시험한 글이다.', '고치기 전 글로 돌아간다');
+  assert.equal(r.value.summary[0], DRAFT);
   assert.equal(r.provider, 'agy');
+  assert.equal(r.value.claims[0].reviewed, undefined);
+});
+
+test('a glossary entry the original does not support is marked (추정) before the note is stamped reviewed', async () => {
+  setup({ reject: '성공한', terms: [{ term: '통과율', text: '맡긴 과제 가운데 성공한 비율이다.' }, { term: '에이전트', text: '수리 과제를 맡은 프로그램이다.' }, { term: '점수', text: '512점이 만점인 값이다.' }] });
+  const r = await distill({ title: 't' }, RAW2, true, ['agy']);
+  assert.equal(r.value.claims[0].reviewed, 'claude');
+  assert.equal(r.value.claims[0].body, claim.body, 'a glossary verdict does not touch the body');
+  assert.deepEqual(r.value.claims[0].terms.map((t) => t.text), ['맡긴 과제 가운데 성공한 비율이다. (추정)', '수리 과제를 맡은 프로그램이다.', '512점이 만점인 값이다. (추정)']);
 });
