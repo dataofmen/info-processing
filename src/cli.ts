@@ -227,11 +227,10 @@ async function main() {
       for (const i of Q.all().filter((i) => i.status === 'failed' || (i.status === 'waiting' && flag('--waiting')))) {
         // 원문 파일이 지워졌으면 이어서 처리할 것이 없다. 처음부터 다시 수집한다
         if (Q.rawMissing(i)) {
-          Q.save(Object.assign(i, { status: 'queued', raw: undefined, tier: undefined, relations: undefined, reduce_base: undefined, attempts: 0, error: undefined, waiting_stage: undefined }));
-          log('원문 파일이 없어 다시 수집:', i.id);
+          log('원문 파일이 없어 다시 수집:', Q.save(Q.recapture(i)).id);
           continue;
         }
-        Q.save(Object.assign(i, { status: i.raw ? 'captured' : 'queued', attempts: i.raw ? i.attempts : 0, error: undefined, waiting_stage: undefined }));
+        Q.save(Object.assign(i, { status: i.raw ? 'captured' : 'queued', attempts: i.raw ? i.attempts : 0, error: undefined, outage_alerted: undefined, waiting_stage: undefined }));
         log('재시도 대기열:', i.id);
       }
       return;

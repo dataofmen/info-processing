@@ -153,9 +153,18 @@ function freshId(base: string): string {
   return id;
 }
 
-/** 원문이 지워진 항목을 처음부터 다시 수집하게 되돌린다 */
-const recapture = (item: Item, forceDeep?: boolean) =>
-  Object.assign(item, { status: 'queued', force_deep: !!(forceDeep || item.force_deep), tier: undefined, raw: undefined, relations: undefined, reduce_base: undefined, attempts: 0, dns_failures: undefined, error: undefined, outage_alerted: undefined, waiting_stage: undefined } satisfies Partial<Item>);
+/**
+ * 원문이 지워진 항목을 처음부터 다시 수집할 항목을 돌려준다(저장은 부른 쪽이 한다). 노트가 남아 있으면 새 id로 수집한다:
+ * 같은 id로 받으면 옛 노트의 인용이 새 원문과 어긋나 verify에 걸리고, 옛 노트를 지우거나 바꿔야 한다.
+ */
+export function recapture(item: Item, forceDeep?: boolean): Item {
+  const fresh = { status: 'queued', force_deep: !!(forceDeep || item.force_deep), tier: undefined, raw: undefined, relations: undefined, reduce_base: undefined, attempts: 0, dns_failures: undefined, error: undefined, outage_alerted: undefined, waiting_stage: undefined } satisfies Partial<Item>;
+  if (!fs.existsSync(kpath('notes', 'sources', `${item.id}.md`))) return Object.assign(item, fresh);
+  if (item.status !== 'done') update(item.id, { status: 'done', error: undefined, outage_alerted: undefined, waiting_stage: undefined });
+  const t = now();
+  const { url, fetch_url, platform, memo, origin, file } = item;
+  return { id: freshId(item.id.replace(/(-[0-9a-f]{6,})-\d+$/, '$1')), url, fetch_url, platform, memo, origin, file, created_at: t, updated_at: t, ...fresh };
+}
 
 export function save(item: Item) {
   item.updated_at = now();
@@ -222,13 +231,13 @@ export function enqueue(input: { url?: string; file?: string; name?: string; mem
     const failedCapture = existing.status === 'failed' && !existing.raw;
     if (failedCapture) existing.fetch_url = fetch_url; // 다른 형태의 주소로 다시 보냈을 수 있다
     if (rawMissing(existing) || (failedCapture && !input.forceDeep)) {
-      recapture(existing, input.forceDeep);
-      existing.fetch_url = fetch_url;
-      existing.memo = mergeMemo(existing.memo, input.memo);
-      if (input.file) existing.file = input.file;
-      save(existing);
+      const item = recapture(existing, input.forceDeep);
+      item.fetch_url = fetch_url;
+      item.memo = mergeMemo(item.memo, input.memo);
+      if (input.file) item.file = input.file;
+      save(item);
       notifyEnqueued();
-      return { item: existing, duplicate: false, requeued: true };
+      return { item, duplicate: false, requeued: true };
     }
     if (input.forceDeep && !(existing.status === 'queued' && existing.force_deep) && (existing.tier !== 'deep' || existing.status === 'failed')) {
       existing.force_deep = true;
@@ -290,9 +299,9 @@ export function promote(id: string): { ok: boolean; message: string; item?: Item
   if (!it.raw) return { ok: false, message: `아직 수집 전입니다(${it.status}). 수집이 끝난 뒤 다시 올려 주세요: ${id}`, item: it };
   if (rawMissing(it)) {
     if (it.url.startsWith('file:') && !(it.file && fs.existsSync(it.file))) return { ok: false, message: `원문이 지워졌고 올렸던 파일도 없습니다. 파일을 다시 올려 주세요: ${id}`, item: it };
-    save(recapture(it, true));
+    const item = save(recapture(it, true));
     notifyEnqueued();
-    return { ok: true, message: `원문이 지워져 있어 다시 수집합니다: ${id} (수집 뒤 깊게 증류)`, item: it };
+    return { ok: true, message: `원문이 지워져 있어 다시 수집합니다: ${item.id} (수집 뒤 깊게 증류)`, item };
   }
   if (it.tier === 'deep') return { ok: false, message: `이미 깊게 등급입니다: ${id}`, item: it };
   Object.assign(it, { tier: 'deep', force_deep: true, status: 'triaged', waiting_stage: undefined, error: undefined, outage_alerted: undefined });

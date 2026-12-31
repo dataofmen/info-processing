@@ -12,7 +12,7 @@ const TEXT_QUERY_RE = /[?&](?:q|query|search|keyword|text|title|name|tag|wd)=[^&
 const WORD_JOSA_RE = /\/(?:이|가|의|로|와|과|랑|도|만|나)$/;
 /** 닫는 괄호·따옴표·Markdown 표시 바로 뒤의 조사는 검색어일 수 없다(…?q=abc)를) */
 const AFTER_CLOSER_RE = /[)\]}>"'”’」』》〉】）*_~`][가-힣]+$/;
-/** ends: 주소 뒤로 그 줄에 글이 더 없다(다음 주소는 괜찮다). 글이 이어지면 "https://e.com/의 글"의 의는 조사다 */
+/** ends: 주소 뒤로 그 줄에 글이 더 없다(닫는 기호, '!', 다음 주소는 글로 보지 않는다). 글이 이어지면 "https://e.com/의 글"의 의는 조사다 */
 const cutJosa = (u: string, ends: boolean) => ((TEXT_QUERY_RE.test(u) && !AFTER_CLOSER_RE.test(u)) || (ends && WORD_JOSA_RE.test(u)) ? u : u.replace(JOSA_RE, ''));
 /** 호스트 끝 이름이 영문으로 시작해 한글로 끝나면 한글부터는 주소가 아니다(naver.com에서). 한글 도메인은 라벨 전체가 한글이라 걸리지 않는다 */
 const HOST_JOSA_RE = /^(https?:\/\/(?:[^/?#]*\.)?[a-z0-9-]*[a-z0-9])[가-힣]+(?=[/?#:]|$)/i;
@@ -102,7 +102,7 @@ export function parseCaptureText(text: string, entities: TextEntity[] = []): Par
     const start = m.index;
     const raw = cutUrl(m[0], text[start - 1] ?? '');
     re.lastIndex = start + raw.length;
-    const clean = trimUrl(cutJosa(trimUrl(raw), /^[^\S\n]*(?:\n|$|https?:)/i.test(text.slice(start + raw.length))));
+    const clean = trimUrl(cutJosa(trimUrl(raw), !/^[^\S\n]+["'“‘「『《〈]?(?!https?:)[\p{L}\p{N}]/iu.test(text.slice(start + raw.length))));
     const strippedTail = raw.slice(clean.length);
     let before = text.slice(lastIndex, start);
     let nextIndex = start + raw.length;

@@ -558,12 +558,12 @@ test('retry recaptures items whose original file is gone', () => {
   assert.equal(cli(dir, ['init']).status, 0);
   const item = (id, over) => write(path.join(dir, 'state', 'queue', `${id}.json`), JSON.stringify({ id, url: `https://e.com/${id}`, platform: 'web', status: 'failed', origin: 'cli', attempts: 2, tier: 'deep', error: 'x', created_at: iso(), updated_at: iso(), ...over }));
   item('gone', { raw: 'raw/2026/12/gone.raw.md' });
-  item('kept', { raw: 'raw/2026/12/kept.raw.md' });
+  item('kept', { raw: 'raw/2026/12/kept.raw.md', outage_alerted: true });
   write(path.join(dir, 'knowledge', 'raw/2026/12/kept.raw.md'), '---\ntype: raw\n---\n');
   assert.equal(cli(dir, ['retry']).status, 0);
   const read = (id) => JSON.parse(fs.readFileSync(path.join(dir, 'state', 'queue', `${id}.json`), 'utf8'));
   assert.deepEqual([read('gone').status, read('gone').raw, read('gone').attempts, read('gone').tier], ['queued', undefined, 0, undefined]);
-  assert.deepEqual([read('kept').status, read('kept').raw], ['captured', 'raw/2026/12/kept.raw.md']);
+  assert.deepEqual([read('kept').status, read('kept').raw, read('kept').outage_alerted], ['captured', 'raw/2026/12/kept.raw.md', undefined]);
 });
 
 test('held items are told apart: usage limit, model outage, site login', async () => {

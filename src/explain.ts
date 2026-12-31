@@ -273,13 +273,6 @@ export function connectExplainer(id: string): string[] {
   return touched;
 }
 
-/** 해설 노트의 인용이 지금 원문에 없는가(원문을 다시 수집해 글이 바뀐 경우). 이런 해설은 새로 써야 한다 */
-export function staleExplainer(id: string): boolean {
-  if (!explainerExists(id)) return false;
-  const raw = rawBody(id);
-  return evidenceQuotes(readDoc(explainerFile(id)).body, EXPLAIN_SECTIONS.evidence).some((q) => !evidenceInRaw(q, raw));
-}
-
 /** 해설을 노트로 쓰고 이웃과 연결한다. 출처 노트가 먼저 있어야 한다. 쓴(바뀐) 파일의 상대 경로를 돌려준다 */
 export function writeExplainer(id: string, e: Explained, provider: string): string[] {
   if (!validId(id) || !fs.existsSync(sourceFile(id))) throw new Error(`출처 노트 없음: ${id}`);

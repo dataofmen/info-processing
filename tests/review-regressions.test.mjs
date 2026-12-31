@@ -95,6 +95,8 @@ test('a particle after a closing bracket, or before more words, is not part of t
   for (const tail of ['의 글', '가 발표', '로 이동']) assert.deepEqual(urls(`https://openai.com/${tail}`), ['https://openai.com/'], tail);
   assert.deepEqual(urls('https://e.com/나\n메모'), ['https://e.com/나']);
   assert.deepEqual(urls('https://e.com/나 https://e.com/b'), ['https://e.com/나', 'https://e.com/b']);
+  for (const t of ['<https://e.com/나>', '"https://e.com/나"', '“https://e.com/나”를 저장', '<https://e.com/나|제목>', '[https://e.com/나](https://e.com/나)', 'https://e.com/나 !']) assert.deepEqual(urls(t), ['https://e.com/나'], t);
+  for (const t of ['https://e.com/나 - https://e.com/b', 'https://e.com/나 (https://e.com/b)']) assert.deepEqual(urls(t), ['https://e.com/나', 'https://e.com/b'], t);
 });
 
 test('an outage already announced is forgotten once the item moves on', () => {

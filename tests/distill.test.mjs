@@ -58,6 +58,7 @@ const D = await import('../src/distill.ts');
 const R = await import('../src/relations.ts');
 const { runProcess } = await import('../src/stages/process.ts');
 const RD = await import('../src/stages/redistill.ts');
+const readRaw = (id) => fs.readFileSync(path.join(process.env.KNOWLEDGE_DIR, `raw/2026/11/${id}.raw.md`), 'utf8');
 const A = await import('../src/audit.ts');
 
 const K = config.knowledgeDir;
@@ -356,6 +357,33 @@ test('redistill replaces the old notes of a source and cleans up what pointed at
   assert.equal(git('rev-list', '--count', `${head}..HEAD`), '1', 'one commit per source');
   assert.match(git('log', '-1', '--format=%an %s'), /^info-pipeline redistill\(ollama\): 20261101-web-old00001 -3 \+2 notes$/);
   assert.ok(!RD.redistillTargets().pending.includes(OLD_SRC));
+});
+
+test('a redistill that fails gives approved conversation notes their links back', async () => {
+  const id = '20261101-web-old00077';
+  const name = '대화 노트가 가리키는 옛 주장이 하나 있다';
+  put(`raw/2026/11/${id}.raw.md`, readRaw(OLD_SRC));
+  put(`notes/sources/${id}.md`, stringifyDoc({ type: 'source', id, title: '출처', source: 'https://e.com/77', tier: 'deep', raw: `raw/2026/11/${id}.raw.md`, claims: [name] }, `# 출처\n\n[[${id}.raw]]`));
+  put(`notes/${name}.md`, stringifyDoc({ type: 'claim', title: name, sources: [id], reflected: true }, `# ${name}\n\n본문이다.\n\n---\n출처: [[${id}|출처]]`));
+  put('notes/conversations/대화 노트.md', stringifyDoc({ type: 'note', title: '대화 노트' }, `# 대화 노트\n\n- [[${name}]] 를 떠올렸다`));
+  commit('talk');
+  const talk = path.join(K, 'notes/conversations/대화 노트.md');
+  const before = fs.readFileSync(talk, 'utf8');
+  const hook = path.join(K, '.git/hooks/pre-commit');
+  fs.mkdirSync(path.dirname(hook), { recursive: true });
+  fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  replies = [reduced([claim({ title: '옛 주장을 대신할 새 주장이 하나 생겼다' })])];
+  try {
+    assert.equal((await RD.runRedistill({ ids: [id] })).done, 0);
+  } finally {
+    fs.rmSync(hook);
+  }
+  assert.equal(fs.readFileSync(talk, 'utf8'), before);
+  assert.ok(exists(`notes/${name}.md`));
+  assert.equal(git('status', '--porcelain'), '');
+  RD.retryRedistill();
+  for (const f of [`raw/2026/11/${id}.raw.md`, `notes/sources/${id}.md`, `notes/${name}.md`, 'notes/conversations/대화 노트.md']) fs.rmSync(path.join(K, f));
+  commit('drop talk');
 });
 
 test('a failed redistill leaves the old notes untouched and is not retried until asked', async () => {
