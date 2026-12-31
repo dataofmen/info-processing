@@ -49,7 +49,7 @@ const { initKnowledge } = await import('../src/init.ts');
 const { gitCommit, readDoc, stringifyDoc, writeFile } = await import('../src/util.ts');
 const { verifyAll } = await import('../src/verify.ts');
 const { flat, numbersNotInRaw } = await import('../src/distill.ts');
-const { normalizeExplained } = await import('../src/explain.ts');
+const { normalizeExplained, writeExplainer } = await import('../src/explain.ts');
 const { lintProse } = await import('../src/writing.ts');
 const Q = await import('../src/queue.ts');
 const { runProcess, sourceTitle } = await import('../src/stages/process.ts');
@@ -303,4 +303,91 @@ test('new topics never overwrite each other, and one topic named twice keeps bot
   assert.deepEqual(listed('겹치는 이름 (주제 2)').sort(), ['가 주장이다', '나 주장이다']);
   assert.deepEqual(listed('겹치는 이름 (주제)').sort(), ['다 주장이다', '라 주장이다', '첫째 주장이다']);
   assert.deepEqual(verifyAll(), []);
+});
+
+// ---- 다시 수집한 글이 옛 노트를 잃게 하지 않는지 ----
+const again = (id, patch = {}) => Q.save({ ...Q.get(id), status: 'triaged', tier: 'deep', relations: undefined, attempts: 0, error: undefined, ...patch });
+const runAll = async (id) => { for (let i = 0; i < 4 && Q.get(id).status === 'triaged'; i++) await runProcess(); };
+
+test('a recaptured text triaged as light, or without any claim, never deletes the old claims', async () => {
+  const id = captured('deep', '등급이 바뀐 글');
+  replies = [reduced('등급이 바뀌기 전의 주장은 이렇다')];
+  await runProcess();
+  const old = 'notes/등급이 바뀌기 전의 주장은 이렇다.md';
+  const head = git('rev-parse', 'HEAD');
+  again(id);
+  replies = [{ ...reduced(''), no_claims_reason: '주장이 없다' }];
+  await runAll(id);
+  assert.ok(fs.existsSync(path.join(K, old)));
+  assert.equal(git('rev-parse', 'HEAD'), head);
+  assert.notEqual(Q.get(id).status, 'reduced');
+  assert.match(Q.get(id).error, /보존함/);
+
+  again(id, { tier: 'light' });
+  replies = [reduced('등급이 바뀐 뒤에도 주장은 이렇다')];
+  await runProcess();
+  assert.equal(Q.get(id).tier, 'deep');
+  assert.deepEqual(doc(`notes/sources/${id}.md`).data.claims, ['등급이 바뀐 뒤에도 주장은 이렇다']);
+  assert.ok(!fs.existsSync(path.join(K, old)));
+});
+
+test('old claims are not replaced by claims nobody could review', async (t) => {
+  const id = captured('deep', '검수 못 받은 글');
+  replies = [reduced('검수받지 못한 글의 처음 주장은 이렇다')];
+  await runProcess();
+  const was = [config.limits.reviewOnDistill, config.llm.review];
+  t.after(() => ([config.limits.reviewOnDistill, config.llm.review] = was));
+  config.limits.reviewOnDistill = true;
+  config.llm.review = ['ollama']; // 쓴 모델뿐이라 검수할 수 없다
+  again(id);
+  replies = [reduced('검수받지 못한 글의 나중 주장은 저렇다')];
+  await runAll(id);
+  assert.deepEqual(doc(`notes/sources/${id}.md`).data.claims, ['검수받지 못한 글의 처음 주장은 이렇다']);
+  assert.ok(!fs.existsSync(path.join(K, 'notes/검수받지 못한 글의 나중 주장은 저렇다.md')));
+});
+
+test('an explainer that quotes text no longer in the raw does not block the replacement', async () => {
+  const id = captured('deep', '글이 바뀐 글');
+  replies = [reduced('글이 바뀌기 전의 주장은 이렇다')];
+  await runProcess();
+  writeExplainer(id, { summary: ['팀이 쓴 글이다.'], flow: [{ heading: '판단', text: '팀은 실패를 먼저 읽는다.' }], concepts: [], evidence: [{ text: '실패를 먼저 읽는 편이 낫다고 팀은 판단했다.', gloss: '실패부터 본다.' }], implications: [], dropped: 0, lint: [], covered: 1, total: 1 }, 'ollama');
+  gitCommit(K, 'explain');
+  assert.deepEqual(verifyAll(), []);
+  const rel = Q.get(id).raw;
+  git('rm', '-q', rel); // 사람이 원문을 지웠고, 다시 수집한 글은 내용이 바뀌었다
+  git('commit', '-qm', 'drop raw');
+  writeFile(path.join(K, rel), stringifyDoc({ type: 'raw', title: '글이 바뀐 글', source: `https://example.com/${id}`, platform: 'web' }, '팀은 성공한 사례부터 읽기로 했다. 평가 점수는 .69였다.'));
+  gitCommit(K, 'raw again');
+  again(id);
+  const next = reduced('글이 바뀐 뒤의 주장은 저렇다');
+  next.claims[0].body = '팀은 성공한 사례부터 읽는다. 평가 점수는 0.69였다.';
+  next.claims[0].quotes = [{ text: '팀은 성공한 사례부터 읽기로 했다.' }];
+  replies = [next];
+  await runAll(id);
+  assert.equal(Q.get(id).status, 'reduced', Q.get(id).error);
+  assert.ok(!fs.existsSync(path.join(K, `notes/explainers/${id}.explainer.md`)));
+  assert.deepEqual(verifyAll(), []);
+  assert.equal(git('status', '--porcelain'), '');
+});
+
+test('a replacement that fails gives approved conversation notes their links back', async () => {
+  const id = captured('deep', '대화가 가리키는 글');
+  replies = [reduced('대화가 가리키는 주장은 이렇다')];
+  await runProcess();
+  const talk = path.join(K, 'notes/conversations/대화에서 나온 노트.md');
+  writeFile(talk, stringifyDoc({ type: 'note', title: '대화에서 나온 노트' }, '# 대화에서 나온 노트\n\n- [[대화가 가리키는 주장은 이렇다]] 를 떠올렸다'));
+  gitCommit(K, 'talk');
+  const before = fs.readFileSync(talk, 'utf8');
+  const hook = path.join(K, '.git/hooks/pre-commit');
+  fs.mkdirSync(path.dirname(hook), { recursive: true });
+  fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  try {
+    again(id);
+    replies = [reduced('대화가 가리키던 글의 새 주장은 저렇다')];
+    await runProcess();
+  } finally {
+    fs.rmSync(hook);
+  }
+  assert.equal(fs.readFileSync(talk, 'utf8'), before);
+  assert.equal(git('status', '--porcelain'), '');
 });

@@ -17,7 +17,7 @@ import { dropCandidatesFor } from '../relations.ts';
 import { connectExplainer } from '../explain.ts';
 import type { AuditSummary } from '../audit.ts';
 import { distill, writeReduced } from './process.ts';
-import { listLine, ownClaims, unlinkRemoved } from './replace.ts';
+import { keepConversations, listLine, ownClaims, unlinkRemoved } from './replace.ts';
 
 export { unlinkRemoved } from './replace.ts';
 
@@ -166,6 +166,7 @@ async function redistillOne(id: string) {
     throw new Error(`재검수 뒤 대체할 주장이 남지 않아 기존 노트 ${old.length}개를 보존함`);
   }
   let gone: string[] = [];
+  const restoreConversations = keepConversations();
   try {
     for (const n of old) fs.rmSync(kpath('notes', `${n}.md`));
     const written = writeReduced({ id, tier: r.value.claims.length ? 'deep' : 'light', memo, raw: String(src.data.raw) }, raw, r.value, r.provider);
@@ -177,6 +178,7 @@ async function redistillOne(id: string) {
     gitCommit(config.knowledgeDir, `redistill(${r.provider}): ${id} -${old.length} +${r.value.claims.length} notes`);
   } catch (e) {
     gitRevert(config.knowledgeDir);
+    restoreConversations();
     throw e;
   }
   // 여기부터는 이미 커밋된 뒤다. 후보 정리가 실패해도 재증류는 성공이고, 남은 후보는 승인해도 반영 단계가 걸러 낸다

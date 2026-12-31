@@ -7,10 +7,10 @@ import { LimitError, ask, isUsageLimit, pauseReason } from '../llm/runners.ts';
 import { gitCommit, gitFailureReason, gitRevert, wikiAlias, log, now, readDoc, slugify, stringifyDoc, writeFile } from '../util.ts';
 import { verifyAll } from '../verify.ts';
 import { judgeNotes, splitSentences } from '../audit.ts';
-import { connectExplainer, explainerExists, explainerRel, writeExplainer, type Explained } from '../explain.ts';
+import { connectExplainer, explainerExists, explainerFile, explainerName, explainerRel, staleExplainer, writeExplainer, type Explained } from '../explain.ts';
 import { explain } from './explain.ts';
 import { polishReduced, sideNotes, undoUnsupported, type Side } from './polish.ts';
-import { ownClaims, unlinkRemoved } from './replace.ts';
+import { keepConversations, ownClaims, unlinkRemoved } from './replace.ts';
 import { notify } from '../notify.ts';
 import { dropCandidatesFor } from '../relations.ts';
 import { outageMessage, processedMessage, type Links, type NotifyMessage, type SourceInfo } from '../notify-text.ts';
@@ -548,7 +548,7 @@ export function addExplainer(id: string, written: string[], explained: { value: 
  * 해설이 없는 출처로 남아 `explain`(백필)이 나중에 채운다. 이미 해설 노트가 있으면(등급을 올려 다시 증류) 새로 받지 않는다.
  */
 async function tryExplain(item: Q.Item, raw: { data: any; body: string }, r: Reduced) {
-  if (!item.tier || !(config.limits.explainTiers as string[]).includes(item.tier) || explainerExists(item.id)) return undefined;
+  if (!item.tier || !(config.limits.explainTiers as string[]).includes(item.tier) || (explainerExists(item.id) && !staleExplainer(item.id))) return undefined;
   try {
     return await explain({ ...raw.data, memo: item.memo }, raw.body, { claims: r.claims.map((c) => c.title), deep: item.tier === 'deep' });
   } catch (e: any) {
@@ -629,7 +629,7 @@ export async function runProcess() {
         log(`triage ${item.id} → ${item.tier} (${by})`);
       }
       if (item.tier === 'archive') {
-        save({ status: 'done' });
+        save({ status: 'done', error: undefined, outage_alerted: undefined });
         await notifyProcessed(() => processedMessage(sourceOf(item), { kind: 'archive' }, linksOf(item)));
         continue;
       }
@@ -637,16 +637,21 @@ export async function runProcess() {
       // 커밋한 뒤 사람이 깊게로 올렸으면 가볍게 끝낸 결과로 마무리하지 않는다
       if (saved && !(item.tier === 'deep' && saved.tier !== 'deep')) {
         // 커밋까지 끝나고 상태만 못 적은 글이다. 다시 증류하면 같은 노트가 한 벌 더 생긴다
-        save({ status: 'reduced', tier: saved.tier || item.tier, waiting_stage: undefined, error: undefined, reduce_base: undefined, relations: saved.claims ? 'pending' : undefined });
+        save({ status: 'reduced', tier: saved.tier || item.tier, waiting_stage: undefined, error: undefined, outage_alerted: undefined, reduce_base: undefined, relations: saved.claims ? 'pending' : undefined });
         done++;
         log(`reduce ${item.id}: 이미 커밋된 결과가 있어 상태만 맞춥니다(노트 ${saved.claims}개)`);
         continue;
       }
       // 대기였던 글도 지금부터는 처리 중이다. 이 뒤에 온 메모는 노트에 들어가지 못하므로 '추가했습니다'라고 답하지 않게 한다
       if (item.status === 'waiting') save({ status: 'triaged', waiting_stage: undefined });
+      // 원문이 지워져 같은 글을 다시 수집했으면 지난번 노트가 남아 있다. 재증류와 같은 조건으로만 새 노트로 바꾼다:
+      // 깊게 증류하고, 긴 글의 뒷구간이나 검수가 실패하면(strict) 옛 노트를 그대로 둔다
+      const old = ownClaims(id);
+      if (old.length && item.tier !== 'deep') save({ tier: 'deep' });
       const deep = item.tier === 'deep';
       const raw = rawText(item);
-      const r = await distill({ ...raw.data, memo: item.memo }, raw.body, deep);
+      const r = await distill({ ...raw.data, memo: item.memo }, raw.body, deep, config.llm.reduce, old.length > 0);
+      if (old.length && !r.value.claims.length) throw new Error(`대체할 주장이 나오지 않아 기존 노트 ${old.length}개를 보존함(${r.value.no_claims_reason || '검수에서 모두 빠짐'})`);
       // 깊게 등급이라도 근거 있는 주장이 없으면 출처 노트만 남긴다(가볍게로 내림)
       const demoted = deep && !r.value.claims.length;
       if (demoted) {
@@ -660,17 +665,18 @@ export async function runProcess() {
         queue.push(id);
         continue;
       }
-      // 원문이 지워져 같은 글을 다시 수집했으면 지난번 노트가 남아 있다. 새 노트로 바꾼다(재증류와 같다)
-      const old = ownClaims(id);
-      if (old.length && !r.value.claims.length && r.value.review?.cut_claims) throw new Error(`검수 뒤 대체할 주장이 남지 않아 기존 노트 ${old.length}개를 보존함`);
       let written: string[] = [];
       let gone: string[] = [];
+      const restoreConversations = keepConversations();
       try {
         for (const n of old) fs.rmSync(kpath('notes', `${n}.md`));
+        // 다시 수집한 글이 바뀌어 옛 해설의 인용이 원문에 없으면 옛 해설은 지운다. 새 해설을 못 받았으면 백필이 채운다
+        const stale = staleExplainer(id);
+        if (stale) fs.rmSync(explainerFile(id));
         written = writeReduced(item, raw, r.value, r.provider);
         const names = new Set(written.map((w) => path.basename(w, '.md')));
         gone = old.filter((n) => !names.has(n));
-        const problems = verifyAll({ only: [...new Set([...written, ...unlinkRemoved(gone)])] });
+        const problems = verifyAll({ only: [...new Set([...written, ...unlinkRemoved(stale ? [...gone, explainerName(id)] : gone)])] });
         if (problems.length) throw new Error(`verify 실패(되돌림): ${problems.slice(0, 3).join(' / ')}`);
         if (explained && !addExplainer(item.id, written, explained)) explained = undefined;
         save({ reduce_base: headOf(), tier: item.tier });
@@ -678,6 +684,7 @@ export async function runProcess() {
       } catch (e) {
         // 쓰다 만 파일이 다음 글의 커밋에 섞여 들어가지 않게 한다
         gitRevert(config.knowledgeDir);
+        restoreConversations();
         throw e;
       }
       try {

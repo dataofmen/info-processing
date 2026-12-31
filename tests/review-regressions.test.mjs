@@ -87,6 +87,26 @@ test('search words keep paired quotes and a last letter that looks like a partic
   assert.deepEqual(urls('https://youtu.be/w?v=abc를 저장'), ['https://youtu.be/w?v=abc']);
 });
 
+test('a particle after a closing bracket, or before more words, is not part of the address', () => {
+  const urls = (s) => parseCaptureText(s).urls;
+  assert.deepEqual(urls('(https://e.com/s?q=abc)를 저장'), ['https://e.com/s?q=abc']);
+  assert.deepEqual(urls('[글](https://a.com/?title=foo)은 좋다'), ['https://a.com/?title=foo']);
+  assert.deepEqual(urls('https://e.com/s?q=“책”을 저장'), ['https://e.com/s?q=“책”']);
+  for (const tail of ['의 글', '가 발표', '로 이동']) assert.deepEqual(urls(`https://openai.com/${tail}`), ['https://openai.com/'], tail);
+  assert.deepEqual(urls('https://e.com/나\n메모'), ['https://e.com/나']);
+  assert.deepEqual(urls('https://e.com/나 https://e.com/b'), ['https://e.com/나', 'https://e.com/b']);
+});
+
+test('an outage already announced is forgotten once the item moves on', () => {
+  const base = { platform: 'web', origin: 'cli', attempts: 0, created_at: '2026-12-02T00:00:00', updated_at: '', outage_alerted: true };
+  Q.save({ ...base, id: '20261202-web-0a0a0a0a', url: 'https://example.com/outage-1', status: 'done', tier: 'light', raw: 'raw/2026/12/outage.raw.md' });
+  writeFile(path.join(config.knowledgeDir, 'raw/2026/12/outage.raw.md'), 'x');
+  Q.promote('20261202-web-0a0a0a0a');
+  const after = Q.get('20261202-web-0a0a0a0a');
+  Q.save({ ...after, status: 'done' }); // 뒤의 테스트가 처리하지 않게 한다
+  assert.deepEqual([after.status, after.outage_alerted], ['triaged', undefined]);
+});
+
 test('a link and bold over the same words are closed in the order opposite to opening', () => {
   const md = articleMarkdown({ content: { entityMap: [{ key: 0, value: { type: 'LINK', data: { url: 'https://e.com/' } } }], blocks: [{ type: 'unstyled', text: '굵은 링크', entityRanges: [{ key: 0, offset: 0, length: 5 }], inlineStyleRanges: [{ style: 'Bold', offset: 0, length: 5 }] }] } });
   assert.equal(md, '[**굵은 링크**](https://e.com/)');

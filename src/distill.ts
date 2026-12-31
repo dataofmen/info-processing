@@ -208,18 +208,20 @@ export function normalizeClaim(c: any): Claim | null {
   return { title, body, terms: normalizeTerms(c.terms), context: safe(flat(c.context)), evidence, quotes, limits, question: safe(flat(c.question)).replace(/^[-*]\s*/, '') || undefined, verify_numbers: c.verify_numbers === true };
 }
 
-/** 형식 규칙 위반 목록. 비어 있으면 통과 */
-export function lintClaim(c: Claim): string[] {
+/** 노트의 꼴에 관한 위반(긴 문장·번역하지 않은 표현은 빼고). 항목마다 문구가 늘 같다 */
+export function lintForm(c: Claim): string[] {
   const out: string[] = [];
   if (c.title.length < 12 || c.title.length > 60) out.push('title은 12~60자');
   if (!isClaimSentence(c.title)) out.push('title은 평서체(…다)');
   if (SOURCE_REF.test(c.body)) out.push('body가 글·작성자를 가리킴(그 내용은 context로)');
   if ([c.body, c.context, ...c.limits, ...c.quotes.map((q) => q.gloss || ''), ...(c.terms || []).map((t) => t.text)].some(polite)) out.push('평서체(…다)로 쓸 것');
-  out.push(...lintProse([c.body, c.context, ...c.quotes.map((q) => q.gloss), ...c.limits, c.question, ...(c.terms || []).map((t) => t.text)]));
   if (c.context.length < 15) out.push('context 누락');
   if (c.body.length > 700) out.push('body가 너무 김(700자 이내)');
   return out;
 }
+
+/** 형식 규칙 위반 목록. 비어 있으면 통과 */
+export const lintClaim = (c: Claim): string[] => [...lintForm(c), ...lintProse([c.body, c.context, ...c.quotes.map((q) => q.gloss), ...c.limits, c.question, ...(c.terms || []).map((t) => t.text)])];
 
 // ---------------- 노트 본문 ----------------
 /** `출처:` 줄을 뺀 원자 노트 본문 */

@@ -236,11 +236,11 @@ export function enqueue(input: { url?: string; file?: string; name?: string; mem
       if (existing.status === 'failed') {
         existing.status = existing.raw ? 'triaged' : 'queued';
         if (!existing.raw) Object.assign(existing, { attempts: 0, dns_failures: undefined });
-        existing.error = undefined;
+        existing.error = existing.outage_alerted = undefined;
         existing.waiting_stage = undefined;
       } else if (['done', 'reduced', 'triaged'].includes(existing.status) || (existing.status === 'waiting' && existing.raw)) {
         existing.status = 'triaged';
-        existing.error = undefined;
+        existing.error = existing.outage_alerted = undefined;
         existing.waiting_stage = undefined;
       }
       existing.memo = mergeMemo(existing.memo, input.memo);
@@ -295,7 +295,7 @@ export function promote(id: string): { ok: boolean; message: string; item?: Item
     return { ok: true, message: `원문이 지워져 있어 다시 수집합니다: ${id} (수집 뒤 깊게 증류)`, item: it };
   }
   if (it.tier === 'deep') return { ok: false, message: `이미 깊게 등급입니다: ${id}`, item: it };
-  Object.assign(it, { tier: 'deep', force_deep: true, status: 'triaged', waiting_stage: undefined, error: undefined });
+  Object.assign(it, { tier: 'deep', force_deep: true, status: 'triaged', waiting_stage: undefined, error: undefined, outage_alerted: undefined });
   save(it);
   return { ok: true, message: `깊게로 올림: ${id} (다음 처리 때 증류)`, item: it };
 }

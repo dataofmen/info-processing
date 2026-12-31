@@ -167,6 +167,16 @@ test('fixing one style problem does not make room for a new one', async () => {
   assert.equal(v.claims[0].body, make().claims[0].body);
 });
 
+test('splitting one of two long sentences is accepted', async () => {
+  const long = `${'통과율을 다시 재는 일은 '.repeat(12)}어렵다.`;
+  reply({ fixes: [{ n: 3, text: '통과율이 79%로 올랐다. 다시 재는 일은 어렵다.' }], terms: [] });
+  const v = make();
+  v.claims[0].body = `통과율이 올랐다. ${long}`;
+  v.claims[0].context = `연구진이 시험했다. ${long.replace('통과율', '점수')}`;
+  assert.equal((await polishReduced('t', RAW, RAW, v)).fixed, 1);
+  assert.match(v.claims[0].body, /^통과율이 79%로/);
+});
+
 test('polished side text the original does not support goes back to the draft, the rest of the review stands', async () => {
   setup({ reject: '고친 요약' });
   const r = await distill({ title: 't' }, RAW2, true, ['agy']);

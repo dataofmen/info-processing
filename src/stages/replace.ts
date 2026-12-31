@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config, kpath } from '../config.ts';
-import { now, readDoc, stringifyDoc, walk, writeFile } from '../util.ts';
+import { gitUnstage, now, readDoc, stringifyDoc, walk, writeFile } from '../util.ts';
 import { LINK_RE, RELATION_TYPES, relationTarget } from '../verify.ts';
 
 /** 출처 노트에 적힌 원자 노트 가운데 이 출처에서만 나온 것 */
@@ -18,6 +18,20 @@ export function ownClaims(id: string): string[] {
     const d = readDoc(f).data;
     return d.type === 'claim' && Array.isArray(d.sources) && d.sources.length === 1 && String(d.sources[0]) === id;
   });
+}
+
+/**
+ * 승인된 대화 노트의 지금 내용을 기억하고 되돌리는 함수를 돌려준다. gitRevert는 대화 노트를 건드리지 않으므로
+ * (커밋 전일 수 있다) unlinkRemoved가 고친 것은 실패했을 때 이것으로 되돌린다.
+ */
+export function keepConversations(): () => void {
+  const dir = kpath('notes', 'conversations');
+  const before = new Map(fs.existsSync(dir) ? walk(dir).map((f) => [f, fs.readFileSync(f, 'utf8')]) : []);
+  return () => {
+    for (const [f, was] of before) if (!fs.existsSync(f) || fs.readFileSync(f, 'utf8') !== was) writeFile(f, was);
+    // 커밋이 실패했으면 고친 판이 색인에 남아 있다
+    if (before.size) gitUnstage(config.knowledgeDir, ['notes/conversations']);
+  };
 }
 
 export const listLine = (l: string) => /^\s*[-*] /.test(l);

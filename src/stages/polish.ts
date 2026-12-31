@@ -9,7 +9,7 @@
 import { ask } from '../llm/runners.ts';
 import { log } from '../util.ts';
 import { config } from '../config.ts';
-import { flat, lintClaim, numbersNotInRaw, polite, safe, type Claim, type Term } from '../distill.ts';
+import { flat, lintForm, numbersNotInRaw, polite, safe, type Claim, type Term } from '../distill.ts';
 import { lintProse } from '../writing.ts';
 import type { Explained } from '../explain.ts';
 
@@ -111,8 +111,8 @@ export async function polishReduced(title: string, body: string, source: string,
   v.claims.forEach((c, i) => {
     const add = (where: string, text: string | undefined, set: (t: string) => void, next?: (t: string) => Partial<Claim>, side = false) => {
       if (!text) return;
-      // 개수가 아니라 종류로 본다. 앞의 고침이 위반 하나를 없앴다고 새 위반을 받아 주지 않는다
-      entries.push({ group: i + 1, where, text, set, side, ok: next && ((t) => ((had) => lintClaim({ ...c, ...next(t) }).every((p) => had.has(p)))(new Set(lintClaim(c)))) });
+      // 개수가 아니라 종류로 본다. 앞의 고침이 위반 하나를 없앴다고 새 위반을 받아 주지 않는다. 긴 문장과 번역하지 않은 표현은 고친 글만 따로 본다(acceptable)
+      entries.push({ group: i + 1, where, text, set, side, ok: next && ((t) => ((had) => lintForm({ ...c, ...next(t) }).every((p) => had.has(p)))(new Set(lintForm(c)))) });
     };
     add('제목', c.title, (t) => (c.title = t.replace(/[.。]+$/, '')), (t) => ({ title: t.replace(/[.。]+$/, '') }));
     add('본문', c.body, (t) => (c.body = t), (t) => ({ body: t }));
