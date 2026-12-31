@@ -156,7 +156,7 @@ export const redistillStage = (opts: { limit?: number; ids?: string[] } = {}) =>
     if (!r.done && !r.failedNow) return 0;
     try {
       // reflect는 한 번에 reflectNotesPerRun개씩 엮는다. 방금 만든 노트를 다 엮을 때까지(최대 5번)
-      if (r.done) for (let i = 0; i < 5 && (await runReflect()); i++);
+      if (r.done) for (let i = 0; i < 5 && (await runReflect({ refresh: false })); i++);
     } finally {
       // 사람이 확인하지 않아도 되게, 실행마다 증거를 남기고 증거가 나쁘면 스스로 멈춘다(D25)
       // AUDIT_PER_RUN=0이면 표본 재검수를 끈 것이다. '검수 못 함'으로 세지 않는다

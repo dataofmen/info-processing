@@ -20,6 +20,7 @@ const ollama = http.createServer((req, res) => {
     if (req.url !== '/api/chat') return res.writeHead(404).end('{}');
     prompts.push(JSON.parse(body).messages[0].content);
     const reply = replies.length > 1 ? replies.shift() : replies[0];
+    if (reply === 'drop') return req.socket.destroy();
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ message: { content: JSON.stringify(reply) } }));
   });
@@ -53,7 +54,7 @@ const { normalizeExplained, writeExplainer } = await import('../src/explain.ts')
 const { lintProse } = await import('../src/writing.ts');
 const Q = await import('../src/queue.ts');
 const { runProcess, sourceTitle } = await import('../src/stages/process.ts');
-const { refreshOverviews, runReflect } = await import('../src/stages/reflect.ts');
+const { overviewSentences, refreshOverviews, runReflect } = await import('../src/stages/reflect.ts');
 
 initKnowledge();
 const K = config.knowledgeDir;
@@ -76,7 +77,7 @@ test('an existing overview is shown to the model with the whole note list, and o
   gitCommit(K, 'seed');
   replies = [{ topics: [entry('LLM Agents', ['첫째 주장이다', '둘째 주장이다'])], related: [] }, overview('LLM Agents', '두 주장은 서로 돕는다 [[첫째 주장이다]].')];
   assert.equal(await runReflect(), 2);
-  assert.equal(topic('LLM Agents').data.overview, 2);
+  assert.equal(topic('LLM Agents').data.overview, 3);
 
   claim('셋째 주장이다');
   gitCommit(K, 'seed');
@@ -139,7 +140,7 @@ test('a topic never takes the name of a note, and a failed overview keeps the ol
   assert.deepEqual(verifyAll(), []);
   replies = [overview('이름 겹침', '두 주장을 묶는다 [[다른 주장이다]].')];
   assert.equal(await runReflect(), 0, 'no new notes');
-  assert.equal(topic('이름 겹침 (주제)').data.overview, 2);
+  assert.equal(topic('이름 겹침 (주제)').data.overview, 3);
   assert.match(topic('이름 겹침 (주제)').body, /두 주장을 묶는다/);
   assert.equal(listed('이름 겹침 (주제)').length, 2);
   assert.equal(git('status', '--porcelain'), '');
@@ -247,15 +248,167 @@ test("a '!' that arrived after a light commit is not closed with the light resul
   assert.ok(fs.existsSync(path.join(K, 'notes/나중에 올린 글도 깊게 다시 쓴다.md')));
 });
 
+test('an overview that says only "the author" is sent back once, and overviews under older rules are rewritten', async () => {
+  writeFile(path.join(K, 'topics/말한이 주제.md'), stringifyDoc({ type: 'topic', title: '말한이 주제', overview: 2, notes_count: 99 }, '# 말한이 주제\n\n## 개요\n저자는 그렇게 본다 [[첫째 주장이다]].\n\n## 노트\n- [[첫째 주장이다]] — 하나\n- [[둘째 주장이다]] — 둘'));
+  gitCommit(K, 'seed author topic');
+  prompts.length = 0;
+  replies = [overview('말한이 주제', '저자들의 실험에서 그랬다 [[첫째 주장이다]].'), overview('말한이 주제', '한 연구에서 작성자 표시를 지웠다 [[첫째 주장이다]].')];
+  assert.equal(await refreshOverviews(1), 1, '낮은 번호의 개요도 다시 쓴다');
+  assert.equal(prompts.length, 2);
+  assert.match(topic('말한이 주제').body, /## 개요\n한 연구에서/);
+  assert.equal(topic('말한이 주제').data.overview, 3);
+});
+
+test('a missing topic and a style problem are reported together, because there is only one retry', async () => {
+  for (const t of ['가 묶음', '나 묶음']) writeFile(path.join(K, `topics/${t}.md`), stringifyDoc({ type: 'topic', title: t, overview: 'pending' }, `# ${t}\n\n## 개요\n옛 개요 [[첫째 주장이다]].\n\n## 노트\n- [[첫째 주장이다]] — 하나`));
+  gitCommit(K, 'seed two topics');
+  prompts.length = 0;
+  replies = [overview('가 묶음', '저자는 그렇게 본다 [[첫째 주장이다]].'), { topics: ['가 묶음', '나 묶음'].map((title) => ({ title, overview: '새 개요다 [[첫째 주장이다]].' })) }];
+  assert.equal(await refreshOverviews(0), 2);
+  assert.match(prompts[1], /나 묶음[\s\S]*저자는/);
+});
+
+test('an overview is checked against the cited notes by another model: fixed once, then unsupported sentences are cut', async () => {
+  const saved = { review: config.llm.review, on: config.limits.reviewOnDistill };
+  const verdicts = (...ok) => ({ notes: [{ note: 1, sentences: ok.map((supported, i) => ({ n: i + 1, supported, quote: supported ? `${i === 2 ? '둘째' : '첫째'} 주장이다는 본문이다.` : '', reason: supported ? '' : '사용자 비율이 아니다' })) }] });
+  const seed = () => {
+    writeFile(path.join(K, 'topics/검수 주제.md'), stringifyDoc({ type: 'topic', title: '검수 주제', overview: 'pending' }, '# 검수 주제\n\n## 개요\n옛 개요 [[첫째 주장이다]].\n\n## 노트\n- [[첫째 주장이다]] — 하나\n- [[둘째 주장이다]] — 둘'));
+    gitCommit(K, 'seed review topic');
+    prompts.length = 0;
+  };
+  const three = (x) => overview('검수 주제', `${x} [[첫째 주장이다]]. 다만 맞는 말이다 [[첫째 주장이다]]. 또 맞다 [[둘째 주장이다]].`);
+  Object.assign(config.limits, { reviewOnDistill: true });
+  config.llm.review = ['ollama:judge'];
+  try {
+    seed();
+    replies = [three('사용자의 11%가 실패했다'), verdicts(false, true, true), three('시도의 11%가 실패했다'), verdicts(true, true, true)];
+    assert.equal(await refreshOverviews(0), 1);
+    assert.match(prompts[0], /본문: 첫째 주장이다는 본문이다/, '한 줄 설명만이 아니라 노트 본문을 보고 쓴다');
+    assert.match(prompts[2], /"사용자의 11%가 실패했다\." — 사용자 비율이 아니다/);
+    assert.match(topic('검수 주제').body, /## 개요\n시도의 11%가/);
+
+    seed();
+    replies = [three('틀렸다'), verdicts(false, true, true), three('여전히 틀렸다'), verdicts(false, true, true)];
+    assert.equal(await refreshOverviews(0), 1);
+    assert.match(topic('검수 주제').body, /## 개요\n맞는 말이다 \[\[첫째 주장이다\]\]\. 또 맞다/, '지운 문장을 잇던 말도 뗀다');
+
+    seed();
+    replies = [three('틀렸다'), verdicts(false, false, true), three('여전히 틀렸다'), verdicts(false, false, true)];
+    assert.equal(await refreshOverviews(0), 0, '한 문장만 남으면 옛 개요를 둔다');
+    assert.match(topic('검수 주제').body, /옛 개요/);
+
+    // 근거 구절이 그 문장이 인용한 노트에 없으면(다른 노트에만 있으면) 뒷받침으로 치지 않는다
+    seed();
+    const swapped = verdicts(true, true, true);
+    swapped.notes[0].sentences[2].quote = '첫째 주장이다는 본문이다.';
+    replies = [three('맞다'), swapped, three('맞다'), swapped];
+    assert.equal(await refreshOverviews(0), 1);
+    assert.match(prompts[1], /3\. 또 맞다\. \(인용: 둘째 주장이다\)/);
+    assert.doesNotMatch(topic('검수 주제').body, /또 맞다/);
+
+    seed();
+    replies = [three('검수가 안 된다'), { notes: [] }];
+    assert.equal(await refreshOverviews(0), 0, '검수받지 못한 개요는 쓰지 않는다');
+    assert.equal(topic('검수 주제').data.overview, 'pending');
+  } finally {
+    config.llm.review = saved.review;
+    config.limits.reviewOnDistill = saved.on;
+    fs.rmSync(path.join(K, 'topics/검수 주제.md'));
+    gitCommit(K, 'drop review topic');
+  }
+});
+
+test('one connection failure costs only its own batch of overviews; two in a row stop the run', async () => {
+  const names = Array.from({ length: 9 }, (_, i) => `연결 주제 ${i + 1}`);
+  const file = (t) => path.join(K, `topics/${t}.md`);
+  const seed = (mark) => {
+    for (const t of names) writeFile(file(t), stringifyDoc({ type: 'topic', title: t, overview: 'pending' }, `# ${t}\n\n## 개요\n옛 개요 ${mark} [[첫째 주장이다]].\n\n## 노트\n- [[첫째 주장이다]] — 하나`));
+    gitCommit(K, `seed ${mark}`);
+    prompts.length = 0;
+  };
+  const all = { topics: names.map((title) => ({ title, overview: '새 개요다 [[첫째 주장이다]].' })) };
+  try {
+    seed('하나');
+    replies = ['drop', all];
+    assert.equal(await refreshOverviews(0), 6);
+    assert.equal(names.filter((t) => topic(t).data.overview === 'pending').length, 3, '실패한 묶음만 다음 실행으로 남는다');
+
+    seed('둘');
+    replies = ['drop', all, 'drop', all];
+    assert.equal(await refreshOverviews(0), 3, '사이에 성공하면 연속으로 세지 않는다');
+    assert.equal(prompts.length, 3);
+
+    seed('셋');
+    replies = ['drop', 'drop', all];
+    assert.equal(await refreshOverviews(0), 0);
+    assert.equal(prompts.length, 2, '두 번 이어지면 남은 묶음은 부르지 않는다');
+  } finally {
+    for (const t of names) fs.rmSync(file(t));
+    gitCommit(K, 'drop outage topics');
+  }
+});
+
+test('a topic that keeps failing goes to the back and is given up after three tries, so it cannot starve the rest', async () => {
+  const add = (t, n, link = '첫째 주장이다') => writeFile(path.join(K, `topics/${t}.md`), stringifyDoc({ type: 'topic', title: t, notes_count: n }, `# ${t}\n\n## 개요\n옛 개요 [[첫째 주장이다]].\n\n## 노트\n- [[${link}]] — 하나`));
+  const good = (t) => overview(t, '새 개요다 [[첫째 주장이다]].');
+  const drop = (...ts) => (ts.forEach((t) => fs.rmSync(path.join(K, `topics/${t}.md`))), gitCommit(K, 'drop'));
+  add('막히는 주제', 9);
+  add('다음 주제', 1);
+  gitCommit(K, 'seed tries');
+  replies = [{ topics: [] }];
+  assert.equal(await refreshOverviews(1), 0);
+  assert.equal(topic('막히는 주제').data.overview_tries, 'v3-1');
+  assert.equal(git('status', '--porcelain'), '');
+  replies = [good('다음 주제')];
+  assert.equal(await refreshOverviews(1), 1, '노트가 적어도 실패하지 않은 주제가 먼저다');
+  assert.equal(topic('다음 주제').data.overview, 3);
+  replies = [{ topics: [] }];
+  await refreshOverviews(1);
+  await refreshOverviews(1);
+  assert.equal(topic('막히는 주제').data.overview_tries, 'v3-3');
+  prompts.length = 0;
+  assert.equal(await refreshOverviews(1), 0);
+  assert.equal(prompts.length, 0, '세 번 실패한 주제로는 모델을 부르지 않는다');
+  assert.match(topic('막히는 주제').body, /옛 개요/);
+  drop('막히는 주제', '다음 주제');
+
+  // 연결 문제는 몇 번이 되어도 포기하지 않는다
+  add('끊기는 주제', 1);
+  gitCommit(K, 'seed outage');
+  replies = ['drop'];
+  for (let i = 0; i < 4; i++) await refreshOverviews(1);
+  assert.equal(topic('끊기는 주제').data.overview_tries, 'v3-2');
+  replies = [good('끊기는 주제')];
+  assert.equal(await refreshOverviews(1), 1);
+  assert.equal(topic('끊기는 주제').data.overview_tries, undefined);
+  drop('끊기는 주제');
+
+  // 한 주제의 끊긴 링크가 나머지 주제의 개요를 버리게 하지 않는다
+  add('깨진 주제', 2, '첫째 주장이다]] — 하나\n- [[사라진 노트');
+  add('멀쩡한 주제', 1);
+  gitCommit(K, 'seed broken');
+  replies = [{ topics: ['깨진 주제', '멀쩡한 주제'].map((title) => ({ title, overview: '새 개요다 [[첫째 주장이다]].' })) }];
+  assert.equal(await refreshOverviews(2), 1);
+  assert.match(topic('깨진 주제').body, /옛 개요/);
+  assert.equal(topic('멀쩡한 주제').data.overview, 3);
+  drop('깨진 주제', '멀쩡한 주제');
+});
+
+test('overview sentences are not split inside a note name, and a link after the period stays with its sentence', () => {
+  assert.deepEqual(overviewSentences('값은 3.5배다 [[GPT 3.5. 노트다]]. 끝났다. [[둘]] 다르다 [[a]], [[b]].\n\n마지막이다 [[c?  d]].'), ['값은 3.5배다 [[GPT 3.5. 노트다]].', '끝났다. [[둘]]', '다르다 [[a]], [[b]].', '마지막이다 [[c?  d]].']);
+  assert.deepEqual(overviewSentences('Dr. Kim은 GPT-4 vs. Claude를 견줬다 [[a]]. 끝났다 [[b]].'), ['Dr. Kim은 GPT-4 vs. Claude를 견줬다 [[a]].', '끝났다 [[b]].']);
+  for (const x of ['가다? [[a]]\n\n[[b]] 나다.', '가다 [[a]].\n\n[[b]] 나다.']) assert.deepEqual(overviewSentences(x), [x], '인용으로 시작하는 문단은 떼지 않는다');
+});
+
 test('an overview must cite a note on its own list, whatever form the link takes', async () => {
   writeFile(path.join(K, 'topics/인용 주제.md'), stringifyDoc({ type: 'topic', title: '인용 주제', overview: 'pending' }, '# 인용 주제\n\n## 개요\n옛 개요 [[첫째 주장이다]].\n\n## 노트\n- [[첫째 주장이다]] — 하나'));
   gitCommit(K, 'seed');
   replies = [overview('인용 주제', '딴 노트를 인용한다 [[없는 노트#절]].')];
   assert.equal(await refreshOverviews(0), 0);
   assert.match(topic('인용 주제').body, /옛 개요/);
-  replies = [overview('인용 주제', '새 개요다 [[첫째 주장이다]]. 덧붙인다 [[없는 노트#절]].')];
+  replies = [overview('인용 주제', '새 개요다 [[첫째 주장이다]], [[없는 노트]]. 덧붙인다 [[없는 노트#절]].')];
   assert.equal(await refreshOverviews(0), 1);
-  assert.ok(!topic('인용 주제').body.includes('[[없는 노트'));
+  assert.match(topic('인용 주제').body, /새 개요다 \[\[첫째 주장이다\]\]\. 덧붙인다\.\n/, '없는 노트의 이름이 문장 뒤에 글자로 남지 않는다');
   assert.deepEqual(verifyAll(), []);
 });
 
@@ -267,13 +420,13 @@ test('a topic with only reference sources gets its overview, and the caller lear
   const more = {};
   assert.equal(await runReflect(more), 0);
   assert.equal(more.overviews, 1);
-  assert.equal(topic('자료 주제').data.overview, 2);
+  assert.equal(topic('자료 주제').data.overview, 3);
 });
 
 test('new topics never overwrite each other, and one topic named twice keeps both sets of notes', async () => {
   for (const c of ['가 주장이다', '나 주장이다', '다 주장이다', '라 주장이다']) claim(c);
   claim('겹치는 이름', true);
-  writeFile(path.join(K, 'topics/겹치는 이름 (주제).md'), stringifyDoc({ type: 'topic', title: '다른 제목의 주제', overview: 2 }, '# 다른 제목의 주제\n\n## 개요\n있던 개요 [[첫째 주장이다]].\n\n## 노트\n- [[첫째 주장이다]] — 하나'));
+  writeFile(path.join(K, 'topics/겹치는 이름 (주제).md'), stringifyDoc({ type: 'topic', title: '다른 제목의 주제', overview: 3 }, '# 다른 제목의 주제\n\n## 개요\n있던 개요 [[첫째 주장이다]].\n\n## 노트\n- [[첫째 주장이다]] — 하나'));
   gitCommit(K, 'seed');
   // 파일 이름과 제목으로 같은 주제를 두 번 가리킨다
   replies = [
