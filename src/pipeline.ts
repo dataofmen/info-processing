@@ -28,14 +28,15 @@ export function errorText(e: any): string {
 const ALERT_GAP_MS = 6 * 3_600_000;
 const alerted = new Map<string, number>();
 
-/** 오류 알림. 1분마다 다시 시도하는 일이 같은 이유로 계속 실패해도 6시간에 한 번만 보낸다. 보냈으면 true */
+/** 오류 알림. 1분마다 다시 시도하는 일이 같은 이유로 계속 실패해도 6시간에 한 번만 보낸다. 보내지 못한 것이 확실하면 다음에 다시 보낸다. 보냈으면 true */
 export async function alertOnce(source: string, text: string, why = text): Promise<boolean> {
   // 임시 파일 이름·PID처럼 실패할 때마다 바뀌는 부분은 빼고 비교한다
   const key = `${source}|${why.replace(/[0-9a-f]{8,}|\d+/gi, '#')}`;
   if (Date.now() - (alerted.get(key) ?? -Infinity) < ALERT_GAP_MS) return false;
   alerted.set(key, Date.now());
-  await notify(text);
-  return true;
+  if (await notify(text)) return true;
+  alerted.delete(key);
+  return false;
 }
 
 export async function runStage<T>(name: string, fn: () => Promise<T>): Promise<LockResult<T | undefined>> {
@@ -136,11 +137,13 @@ export async function wrapUpRedistill() {
 
 export const reflectStage = () =>
   runStage('reflect', async () => {
-    const n = await runReflect();
+    const more = { overviews: 0 };
+    const n = await runReflect(more);
     // 주제에 엮인 새 claim과 같은 주제 claim 사이의 관계를 제안한다. 후보로만 저장하므로 색인과 무관하다
     await runRelate().catch((e) => log('relate 오류:', e.message));
     const wrapped = await wrapUpRedistill();
-    return n || wrapped ? indexNow() : 0;
+    // 새 노트가 없어도 개요를 다시 썼으면 검색·화면에 보이게 색인한다
+    return n || wrapped || more.overviews ? indexNow() : 0;
   });
 
 /**

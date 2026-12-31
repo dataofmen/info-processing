@@ -118,11 +118,11 @@ export function fromPdf(buf: Buffer, fallbackTitle: string): Extracted {
 }
 
 /** arXiv PDF는 제목 메타데이터가 없고 첫 줄이 안내문인 경우가 많다. 초록 페이지의 제목을 쓰고, 못 받으면 undefined */
-export async function arxivTitle(url: string, fetchFn: typeof guardedFetch = guardedFetch): Promise<string | undefined> {
+export async function arxivTitle(url: string, fetchFn: typeof guardedFetch = guardedFetch, signal?: AbortSignal): Promise<string | undefined> {
   const id = url.match(/^https?:\/\/(?:www\.)?arxiv\.org\/pdf\/([\w.\-/]+?)(?:\.pdf)?(?:[?#]|$)/i)?.[1];
   if (!id) return undefined;
   try {
-    const r = await fetchFn(`https://arxiv.org/abs/${id}`, { timeoutMs: 10_000, totalMs: 15_000, maxBytes: 2_000_000 });
+    const r = await fetchFn(`https://arxiv.org/abs/${id}`, { timeoutMs: 10_000, totalMs: 15_000, maxBytes: 2_000_000, signal });
     const t = r.status === 200 ? r.body.toString('utf8').match(/<meta name="citation_title" content="([^"]+)"/)?.[1] : undefined;
     return t?.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trim() || undefined;
   } catch {
@@ -185,12 +185,13 @@ type Block = { type: string; text: string; entityRanges?: { key: number; offset:
 
 /** 굵게·기울임·링크를 Markdown으로. offset은 UTF-16 단위라 문자열 자르기와 맞는다 */
 function inline(b: Block, linkOf: (key: number) => string | undefined): string {
-  const marks: { at: number; open: boolean; s: string; len: number }[] = [];
+  const marks: { at: number; open: boolean; s: string; len: number; n: number }[] = [];
+  let n = 0;
   const wrap = (offset: number, length: number, open: string, close: string) => {
     let from = offset, to = offset + length;
     while (from < to && /\s/.test(b.text[from])) from++; // "** 굵게**"는 Markdown에서 굵게가 되지 않는다
     while (to > from && /\s/.test(b.text[to - 1])) to--;
-    if (from < to) marks.push({ at: from, open: true, s: open, len: to - from }, { at: to, open: false, s: close, len: to - from });
+    if (from < to) marks.push({ at: from, open: true, s: open, len: to - from, n }, { at: to, open: false, s: close, len: to - from, n: n++ });
   };
   for (const r of b.entityRanges || []) {
     const url = linkOf(r.key);
@@ -198,8 +199,8 @@ function inline(b: Block, linkOf: (key: number) => string | undefined): string {
   }
   // 제목 전체를 굵게 한 경우가 많다. 제목은 이미 굵게 보이므로 표시하지 않는다
   if (!b.type.startsWith('header')) for (const r of b.inlineStyleRanges || []) if (r.style === 'Bold' || r.style === 'Italic') wrap(r.offset, r.length, r.style === 'Bold' ? '**' : '*', r.style === 'Bold' ? '**' : '*');
-  // 같은 자리에서는 닫는 표시가 먼저, 여는 표시는 긴 범위가 먼저, 닫는 표시는 짧은 범위가 먼저다
-  marks.sort((x, y) => x.at - y.at || Number(x.open) - Number(y.open) || (x.open ? y.len - x.len : x.len - y.len));
+  // 같은 자리에서는 닫는 표시가 먼저, 여는 표시는 긴 범위가 먼저, 닫는 표시는 짧은 범위가 먼저다. 범위까지 같으면 나중에 연 것을 먼저 닫는다
+  marks.sort((x, y) => x.at - y.at || Number(x.open) - Number(y.open) || (x.open ? y.len - x.len || x.n - y.n : x.len - y.len || y.n - x.n));
   let out = '', at = 0;
   for (const m of marks) {
     out += b.text.slice(at, m.at) + m.s;

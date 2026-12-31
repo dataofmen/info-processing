@@ -32,14 +32,16 @@ const TIER_LABEL: Record<string, string> = { deep: '깊게', light: '가볍게',
 
 const badge = (type: string) => `<span class="badge t-${esc(type)}">${esc(TYPE_LABEL[type] || type)}</span>`;
 const tierBadge = (t?: string) => (t ? `<span class="badge tier-${esc(t)}">${esc(TIER_LABEL[t] || t)}</span>` : '');
-/** 시각이 든 값은 이 기기의 시간대로 바꾼다("2026-12-28 03:30:55"). 날짜만 있는 값(자정 UTC로 저장된 게시일 포함)과 읽지 못하는 값은 null */
+/** 시각이 든 값은 이 기기의 시간대로 바꾼다("2026-12-28 03:30:55"). 날짜만 있는 값과 읽지 못하는 값은 null */
 const local = (s?: string) => {
   const v = String(s ?? '');
-  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d.*(Z|[+-]\d\d:?\d\d)$/.test(v) || /T00:00:00(\.0+)?Z$/.test(v)) return null;
+  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d.*(Z|[+-]\d\d:?\d\d)$/.test(v)) return null;
   const d = new Date(v);
   return Number.isNaN(d.getTime()) ? null : d.toLocaleString('sv');
 };
 const date = (s?: string) => (s ? esc((local(s) ?? String(s)).slice(0, 10)) : '');
+/** 게시일은 날짜만 아는 경우가 많아 자정 UTC로 저장된다. 그때는 시간대로 옮기지 않는다 */
+const day = (s?: string) => (/T00:00:00(\.0+)?Z$/.test(String(s ?? '')) ? esc(String(s).slice(0, 10)) : date(s));
 const time = (s?: string) => (s ? esc((local(s) ?? String(s)).slice(11, 16)) : '');
 
 function layout(title: string, body: string, opts: { q?: string; active?: string } = {}) {
@@ -468,7 +470,7 @@ app.get('/n/:name', (c) => {
     isHttpHref(fm.source) && `<a href="${esc(String(fm.source).trim())}" target="_blank" rel="noopener noreferrer">원문 링크 ↗</a>`,
     fm.author && `작성자 ${esc(fm.author)}`,
     fm.platform && esc(fm.platform),
-    fm.published && `게시 ${date(fm.published)}`,
+    fm.published && `게시 ${day(fm.published)}`,
     (fm.captured || fm.created) && `수집 ${date(fm.captured || fm.created)}`,
     fm.processed_by && `증류 ${esc(fm.processed_by)}`,
     fm.extractor && esc(fm.extractor),

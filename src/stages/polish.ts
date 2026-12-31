@@ -3,7 +3,8 @@
  * 처음 쓸 때 문장 규칙을 주는 것만으로는 풀이 없는 용어와 빠진 비교 대상이 많이 남아서 따로 한 번 더 읽는다.
  *
  * 덤인 단계다: 모델이 답하지 못하거나 고친 문장이 규칙에 어긋나면 원래 문장을 그대로 쓴다.
- * 고친 결과는 뒤이은 원문 대조 검수(judgeNotes)를 똑같이 거친다.
+ * 고친 결과는 뒤이은 원문 대조 검수(judgeNotes)를 똑같이 거친다. 그 검수가 보지 않는 항목(맥락, 인용 풀이, 한계 등)을
+ * 고쳤으면 sides로 돌려주고, 부르는 쪽이 그 문장도 검수받아 뒷받침이 확인되지 않은 것은 처음 쓴 글로 되돌린다.
  */
 import { ask } from '../llm/runners.ts';
 import { log } from '../util.ts';
@@ -17,7 +18,14 @@ const GUESS = /\(추정\)[.。]?$/;
 const MAX_TERMS = 5;
 const MAX_CONCEPTS = 8;
 
-type Entry = { group: number; where: string; text: string; set: (text: string) => void; ok?: (text: string) => boolean; mayGuess?: boolean };
+type Entry = { group: number; where: string; text: string; set: (text: string) => void; ok?: (text: string) => boolean; mayGuess?: boolean; side?: boolean };
+
+/** 고쳤지만 노트의 본래 검수(제목·본문·용어)가 보지 않는 항목. undo는 처음 쓴 글로 되돌린다 */
+export type Side = { text: string; undo: () => void };
+export const SIDE_NOTE = '보조 항목';
+export const sideNotes = (sides: Side[]) => (sides.length ? [{ name: SIDE_NOTE, sentences: sides.map((s) => s.text) }] : []);
+/** 뒷받침이 확인되지 않은 항목을 되돌린다. verdicts는 sides와 같은 순서다. 되돌린 수를 돌려준다 */
+export const undoUnsupported = (sides: Side[], verdicts: { verdict: string }[]): number => sides.filter((s, i) => verdicts[i]?.verdict !== 'supported' && (s.undo(), true)).length;
 
 function prompt(title: string, source: string, groups: string[], entries: Entry[], terms: string[][]) {
   const shown = groups.map((g, i) => `### 묶음 ${i + 1}: ${g}\n${entries.map((e, n) => (e.group === i ? `[${n + 1}] (${e.where}) ${e.text}` : '')).filter(Boolean).join('\n')}\n이미 풀이한 용어: ${terms[i].join(', ') || '없음'}`).join('\n\n');
@@ -52,10 +60,12 @@ ${source}
 출력 스키마: {"fixes": [{"n": 항목 번호, "why": "막힌 이유 한 마디", "text": "고쳐 쓴 항목 전체"}], "terms": [{"group": 묶음 번호, "term": string, "text": "한두 문장 풀이"}]}`;
 }
 
-export type PolishResult = { provider?: string; fixed: number; kept: number };
+/** provider는 한 곳이라도 바꿨을 때만 있다(그 모델은 검수를 맡지 못한다) */
+export type PolishResult = { provider?: string; fixed: number; kept: number; sides: Side[] };
 
-async function polish(title: string, body: string, source: string, groups: string[], entries: Entry[], terms: string[][], addTerm: (group: number, t: Term) => void): Promise<PolishResult> {
-  const out: PolishResult = { fixed: 0, kept: 0 };
+async function polish(title: string, body: string, source: string, groups: string[], entries: Entry[], terms: string[][], addTerm: (group: number, t: Term) => boolean): Promise<PolishResult> {
+  const out: PolishResult = { fixed: 0, kept: 0, sides: [] };
+  let added = 0;
   if (!entries.length) return out;
   let r;
   try {
@@ -78,56 +88,60 @@ async function polish(title: string, body: string, source: string, groups: strin
     }
     e.set(text);
     out.fixed++;
+    if (e.side && !GUESS.test(text)) out.sides.push({ text, undo: () => e.set(e.text) });
   }
   for (const t of r.value.terms) {
     const g = Number(t?.group) - 1;
     const term = safe(flat(t?.term)).replace(/[*_`]/g, '').slice(0, 80).trim();
     const text = safe(flat(t?.text));
     if (!groups[g] || !term || !acceptable(text)) continue;
-    addTerm(g, { term, text });
+    if (addTerm(g, { term, text })) added++;
   }
-  if (out.fixed) out.provider = r.provider;
+  if (out.fixed || added) out.provider = r.provider;
   return out;
 }
 
 const sameTerm = (a: string, b: string) => a.replace(/\s+/g, '').toLowerCase() === b.replace(/\s+/g, '').toLowerCase();
 
 /** 증류 결과(요약과 원자 노트)를 읽어 보고 고친다. 받은 값을 바꾼다 */
-export async function polishReduced(title: string, body: string, source: string, v: { summary: string[]; why_saved: string; claims: Claim[] }): Promise<PolishResult> {
+export async function polishReduced(title: string, body: string, source: string, v: { summary: string[]; claims: Claim[] }): Promise<PolishResult> {
   const groups = ['글 요약', ...v.claims.map((c) => `원자 노트 "${c.title}"`)];
-  const entries: Entry[] = v.summary.map((text, i) => ({ group: 0, where: '요약', text, set: (t) => (v.summary[i] = t) }));
-  entries.push({ group: 0, where: '왜 저장했나', text: v.why_saved, set: (t) => (v.why_saved = t) });
+  const entries: Entry[] = v.summary.map((text, i) => ({ group: 0, where: '요약', text, set: (t) => (v.summary[i] = t), side: true }));
+  // '왜 저장했나'는 원문과 대조할 수 없는 추측이고 열린 질문은 사실을 말하지 않는다. 앞의 것은 고치지 않고, 뒤의 것은 검수하지 않는다
   v.claims.forEach((c, i) => {
-    const add = (where: string, text: string | undefined, set: (t: string) => void, next?: (t: string) => Partial<Claim>) => {
+    const add = (where: string, text: string | undefined, set: (t: string) => void, next?: (t: string) => Partial<Claim>, side = false) => {
       if (!text) return;
-      const before = lintClaim(c).length;
-      entries.push({ group: i + 1, where, text, set, ok: next && ((t) => lintClaim({ ...c, ...next(t) }).length <= before) });
+      // 개수가 아니라 종류로 본다. 앞의 고침이 위반 하나를 없앴다고 새 위반을 받아 주지 않는다
+      entries.push({ group: i + 1, where, text, set, side, ok: next && ((t) => ((had) => lintClaim({ ...c, ...next(t) }).every((p) => had.has(p)))(new Set(lintClaim(c)))) });
     };
     add('제목', c.title, (t) => (c.title = t.replace(/[.。]+$/, '')), (t) => ({ title: t.replace(/[.。]+$/, '') }));
     add('본문', c.body, (t) => (c.body = t), (t) => ({ body: t }));
-    add('맥락', c.context, (t) => (c.context = t), (t) => ({ context: t }));
-    c.quotes.forEach((q) => add('인용 풀이', q.gloss, (t) => (q.gloss = t)));
-    c.limits.forEach((l, k) => add('조건과 한계', l, (t) => (c.limits[k] = t)));
+    add('맥락', c.context, (t) => (c.context = t), (t) => ({ context: t }), true);
+    c.quotes.forEach((q) => add('인용 풀이', q.gloss, (t) => (q.gloss = t), undefined, true));
+    c.limits.forEach((l, k) => add('조건과 한계', l, (t) => (c.limits[k] = t), undefined, true));
     add('열린 질문', c.question, (t) => (c.question = t));
   });
   return polish(title, body, source, groups, entries, [[], ...v.claims.map((c) => (c.terms || []).map((t) => t.term))], (g, t) => {
     const c = v.claims[g - 1];
-    if (!c) return;
-    const terms = c.terms || [];
-    if (terms.length < MAX_TERMS && !terms.some((k) => sameTerm(k.term, t.term))) c.terms = [...terms, t];
+    const terms = c?.terms || [];
+    if (!c || terms.length >= MAX_TERMS || terms.some((k) => sameTerm(k.term, t.term))) return false;
+    c.terms = [...terms, t];
+    return true;
   });
 }
 
 /** 해설을 읽어 보고 고친다. 받은 값을 바꾼다 */
 export async function polishExplained(title: string, body: string, source: string, v: Explained): Promise<PolishResult> {
   const entries: Entry[] = [];
-  const add = (where: string, text: string | undefined, set: (t: string) => void, mayGuess = false) => text && entries.push({ group: 0, where, text, set, mayGuess });
+  const add = (where: string, text: string | undefined, set: (t: string) => void, mayGuess = false, side = false) => text && entries.push({ group: 0, where, text, set, mayGuess, side });
   v.summary.forEach((s, i) => add('한눈에 보기', s, (t) => (v.summary[i] = t)));
   v.concepts.forEach((c) => add(`핵심 개념 "${c.term}"`, c.text, (t) => (c.text = t), true));
   v.flow.forEach((f) => add(`글의 흐름 "${f.heading}"`, f.text, (t) => (f.text = t)));
-  v.evidence.forEach((q) => add('인용 풀이', q.gloss, (t) => (q.gloss = t)));
+  v.evidence.forEach((q) => add('인용 풀이', q.gloss, (t) => (q.gloss = t), false, true));
   v.implications.forEach((s, i) => add('시사점', s, (t) => (v.implications[i] = t)));
   return polish(title, body, source, ['해설'], entries, [v.concepts.map((c) => c.term)], (_g, t) => {
-    if (v.concepts.length < MAX_CONCEPTS && !v.concepts.some((c) => sameTerm(c.term, t.term))) v.concepts.push(t);
+    if (v.concepts.length >= MAX_CONCEPTS || v.concepts.some((c) => sameTerm(c.term, t.term))) return false;
+    v.concepts.push(t);
+    return true;
   });
 }

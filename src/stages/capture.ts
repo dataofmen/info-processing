@@ -108,7 +108,9 @@ async function extract(item: Q.Item, signal?: AbortSignal): Promise<Extracted & 
 async function fetchPdf(id: string, url: string, fallbackTitle: string, signal?: AbortSignal) {
   const { buf } = await download(url, signal);
   const x = fromPdf(buf, fallbackTitle);
-  return { ...x, title: (await arxivTitle(url)) ?? x.title, pdf: storeFile(id, buf, 'source.pdf') };
+  const title = (await arxivTitle(url, undefined, signal)) ?? x.title;
+  signal?.throwIfAborted(); // 이미 포기한 수집이 파일을 남기지 않게 한다
+  return { ...x, title, pdf: storeFile(id, buf, 'source.pdf') };
 }
 
 /** halt: 이 글이 아니라 브라우저 쪽 사정이라 이번 실행을 끝낸다 */

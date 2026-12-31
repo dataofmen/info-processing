@@ -26,10 +26,10 @@ const make = () => ({
   why_saved: '참고',
   claims: [{ title: '에이전트 통과율이 52%에서 79%로 올랐다', body: '통과율이 79%로 올랐다.', context: '연구진이 에이전트 40개를 시험한 결과다.', quotes: [{ text: 'Pass rate rose', gloss: '통과율 상승' }], limits: ['다른 과제에서는 다를 수 있다. (추정)'], question: '왜 올랐는가?', terms: [{ term: '에이전트', text: '스스로 일하는 프로그램이다.' }] }],
 });
-// 항목 순서: 1 요약, 2 왜 저장했나, 3 제목, 4 본문, 5 맥락, 6 인용 풀이, 7 한계, 8 질문
+// 항목 순서: 1 요약, 2 제목, 3 본문, 4 맥락, 5 인용 풀이, 6 한계, 7 질문('왜 저장했나'는 원문으로 확인할 수 없어 고치지 않는다)
 
 test('confusing items are replaced and missing terms are added once', async () => {
-  reply({ fixes: [{ n: 1, why: '비교 대상', text: '에이전트의 시험 통과율이 52%에서 79%로 올랐다.' }, { n: 4, why: '', text: '에이전트가 과제를 통과한 비율이 52%에서 79%로 올랐다.' }], terms: [{ group: 2, term: '통과율', text: '맡긴 과제 가운데 성공한 비율이다. (추정)' }, { group: 2, term: '에이 전트', text: '겹치는 풀이다.' }, { group: 1, term: '요약용', text: '요약에는 용어 칸이 없다.' }, { group: 9, term: 'x', text: 'y다.' }] });
+  reply({ fixes: [{ n: 1, why: '비교 대상', text: '에이전트의 시험 통과율이 52%에서 79%로 올랐다.' }, { n: 3, why: '', text: '에이전트가 과제를 통과한 비율이 52%에서 79%로 올랐다.' }], terms: [{ group: 2, term: '통과율', text: '맡긴 과제 가운데 성공한 비율이다. (추정)' }, { group: 2, term: '에이 전트', text: '겹치는 풀이다.' }, { group: 1, term: '요약용', text: '요약에는 용어 칸이 없다.' }, { group: 9, term: 'x', text: 'y다.' }] });
   const v = make();
   const r = await polishReduced('t', RAW, RAW, v);
   assert.deepEqual([r.fixed, r.kept, r.provider], [2, 0, 'agy']);
@@ -39,7 +39,7 @@ test('confusing items are replaced and missing terms are added once', async () =
 });
 
 test('a rewrite that invents a number, turns polite, drops (추정) or breaks the title keeps the original', async () => {
-  reply({ fixes: [{ n: 1, text: '통과율이 91%로 올랐다.' }, { n: 3, text: '통과율 상승' }, { n: 4, text: '통과율이 올랐습니다.' }, { n: 5, text: '연구진이 에이전트 40개를 시험했다. (추정)' }, { n: 6, text: '가'.repeat(130) + '다.' }, { n: 7, text: '다른 과제에서는 다르다.' }, { n: 99, text: '없는 항목이다.' }, { n: 8, text: { a: 1 } }], terms: 'none' });
+  reply({ fixes: [{ n: 1, text: '통과율이 91%로 올랐다.' }, { n: 2, text: '통과율 상승' }, { n: 3, text: '통과율이 올랐습니다.' }, { n: 4, text: '연구진이 에이전트 40개를 시험했다. (추정)' }, { n: 5, text: '가'.repeat(130) + '다.' }, { n: 6, text: '다른 과제에서는 다르다.' }, { n: 99, text: '없는 항목이다.' }, { n: 7, text: { a: 1 } }], terms: 'none' });
   const v = make();
   const r = await polishReduced('t', RAW, RAW, v);
   assert.equal(r.fixed, 0);
@@ -48,7 +48,7 @@ test('a rewrite that invents a number, turns polite, drops (추정) or breaks th
 });
 
 test('a body rewrite that starts talking about the author keeps the original', async () => {
-  reply({ fixes: [{ n: 4, text: '글쓴이는 통과율이 79%로 올랐다고 말한다.' }] });
+  reply({ fixes: [{ n: 3, text: '글쓴이는 통과율이 79%로 올랐다고 말한다.' }] });
   const v = make();
   assert.equal((await polishReduced('t', RAW, RAW, v)).kept, 1);
   assert.deepEqual(v, make());
@@ -145,4 +145,53 @@ test('a glossary entry the original does not support is marked (추정) before t
   assert.equal(r.value.claims[0].reviewed, 'claude');
   assert.equal(r.value.claims[0].body, claim.body, 'a glossary verdict does not touch the body');
   assert.deepEqual(r.value.claims[0].terms.map((t) => t.text), ['맡긴 과제 가운데 성공한 비율이다. (추정)', '수리 과제를 맡은 프로그램이다.', '512점이 만점인 값이다. (추정)']);
+});
+
+// ---------------- 검수가 보지 않던 항목(요약·맥락·인용 풀이·한계) ----------------
+test('adding only a glossary entry still makes the model an author, and why_saved is never offered', async () => {
+  reply({ fixes: [], terms: [{ group: 2, term: '통과율', text: '맡긴 과제 가운데 성공한 비율이다. (추정)' }] });
+  const r = await polishReduced('t', RAW, RAW, make());
+  assert.deepEqual([r.fixed, r.provider], [0, config.llm.polish[0]]);
+  reply({ fixes: Array.from({ length: 9 }, (_, i) => ({ n: i + 1, text: '통과율이 올랐다.' })), terms: [] });
+  const v = make();
+  await polishReduced('t', RAW, RAW, v);
+  assert.equal(v.why_saved, '참고');
+});
+
+test('fixing one style problem does not make room for a new one', async () => {
+  reply({ fixes: [{ n: 2, text: '에이전트 통과율이 79%로 올랐다' }, { n: 3, text: '글쓴이는 통과율이 79%로 올랐다고 말한다.' }], terms: [] });
+  const v = make();
+  v.claims[0].title = '에이전트 통과율의 상승입니다'; // 처음부터 있던 위반
+  await polishReduced('t', RAW, RAW, v);
+  assert.equal(v.claims[0].title, '에이전트 통과율이 79%로 올랐다');
+  assert.equal(v.claims[0].body, make().claims[0].body);
+});
+
+test('polished side text the original does not support goes back to the draft, the rest of the review stands', async () => {
+  setup({ reject: '고친 요약' });
+  const r = await distill({ title: 't' }, RAW2, true, ['agy']);
+  assert.equal(r.value.summary[0], DRAFT);
+  assert.equal(r.value.claims[0].reviewed, 'claude');
+  assert.equal(r.value.claims[0].body, claim.body);
+  setup();
+  assert.equal((await distill({ title: 't' }, RAW2, true, ['agy'])).value.summary[0], '고친 요약이다.');
+});
+
+test('a light text has its polished summary reviewed too, and keeps the draft when nobody can', async () => {
+  setup();
+  assert.equal((await distill({ title: 't' }, RAW2, false, ['agy'])).value.summary[0], '고친 요약이다.');
+  setup({ reject: '고친 요약' });
+  assert.equal((await distill({ title: 't' }, RAW2, false, ['agy'])).value.summary[0], DRAFT);
+  setup({ down: { claude: 'usage limit reached' }, neonJudges: false });
+  const r = await distill({ title: 't' }, RAW2, false, ['agy']);
+  assert.deepEqual([r.value.summary[0], r.provider], [DRAFT, 'agy']);
+});
+
+test('when the writer also polished and nobody else can review, the draft is what remains', async () => {
+  setup({ down: { claude: 'not logged in' } });
+  const neon = 'agy:gemini-4-neon-medium';
+  const r = await distill({ title: 't' }, RAW2, true, [neon]);
+  assert.deepEqual([r.value.summary[0], r.value.claims[0].reviewed, r.provider], [DRAFT, undefined, neon]);
+  await assert.rejects(distill({ title: 't' }, RAW2, true, [neon], true));
+  await assert.rejects(explain({ title: 't' }, RAW2, { order: [neon] }));
 });

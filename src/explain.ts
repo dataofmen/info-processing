@@ -122,13 +122,15 @@ export function lintExplained(e: Explained): string[] {
  */
 function mapSentences(e: Explained, keep: (shown: string, n: number) => boolean): Explained {
   let n = 0;
-  const pass = (text: string, of = '') =>
-    text
+  const pass = (text: string, of = '') => {
+    const all = text
       // 。로 끝난 문장도 따로 본다(표시 없는 문장이 뒤의 (추정) 문장에 묻어 검수를 건너뛰지 않게)
       .split(/(?<=。)\s*/)
       .flatMap(splitSentences)
-      .filter((s) => GUESS.test(s) || keep(of ? `${of}: ${s}` : s, n++))
-      .join(' ');
+      .map((s) => ({ s, ok: GUESS.test(s) || keep(of ? `${of}: ${s}` : s, n++) }));
+    // 개념 풀이(of)는 첫 문장이 "무엇인가"다. 그 문장이 지워지면 남은 문장("이 원판 위에…")은 뜻이 통하지 않아 함께 뺀다
+    return of && !all[0]?.ok ? '' : all.filter((x) => x.ok).map((x) => x.s).join(' ');
+  };
   return {
     ...e,
     summary: e.summary.map((s) => pass(s)).filter(Boolean),
@@ -145,12 +147,7 @@ export function reviewSentences(e: Explained): string[] {
 }
 
 /** reviewSentences의 순번으로 가리킨 문장을 지운다 */
-export const cutSentences = (e: Explained, bad: Set<number>): Explained => {
-  const out = mapSentences(e, (_s, n) => !bad.has(n));
-  // 개념 풀이는 첫 문장이 "무엇인가"다. 그 문장이 지워지면 남은 문장("이 원판 위에…")은 뜻이 통하지 않아 함께 뺀다
-  const head = new Map(e.concepts.map((c) => [c.term, c.text.slice(0, 15)]));
-  return { ...out, concepts: out.concepts.filter((c) => c.text.startsWith(head.get(c.term)!)) };
-};
+export const cutSentences = (e: Explained, bad: Set<number>): Explained => mapSentences(e, (_s, n) => !bad.has(n));
 
 // ---------------- 노트 본문 ----------------
 const num = (n: number) => n.toLocaleString('en-US');

@@ -37,6 +37,8 @@ export type Item = {
   /** 이름 확인(DNS)에 연달아 실패한 횟수. 추출 실패(attempts)와 따로 센다 */
   dns_failures?: number;
   error?: string;
+  /** 이 글이 모델 연결 문제로 기다린다는 알림을 보냈는가. 보내지 못했으면 다음 실행에서 다시 알린다 */
+  outage_alerted?: boolean;
   waiting_stage?: Status;
   /** 증류 결과를 커밋하기 직전의 knowledge 커밋. 커밋한 뒤 상태를 적기 전에 꺼졌는지 알아보는 데 쓴다 */
   reduce_base?: string;
@@ -94,6 +96,9 @@ const sourceKey = (source: unknown): string => {
 /** 원문은 바뀌지 않으므로 한 번 읽은 주소는 다시 읽지 않는다(파일 경로 → 정규화한 source) */
 const rawSources = new Map<string, string>();
 
+/** id 순서. 다시 수집한 글의 번호는 숫자로 견준다(-10이 -9보다 새것) */
+const idOrder = new Intl.Collator('en', { numeric: true }).compare;
+
 /** 저장소의 원문 중 match에 맞는 가장 최근 글의 id */
 function findRawId(match: (source: string, id: string) => boolean): string | undefined {
   let found: string | undefined;
@@ -101,7 +106,7 @@ function findRawId(match: (source: string, id: string) => boolean): string | und
     let source = rawSources.get(f);
     if (source === undefined) rawSources.set(f, (source = sourceKey(readDoc(f).data.source)));
     const id = path.basename(f, RAW_EXT);
-    if (isSafeId(id) && match(source, id) && (!found || id > found)) found = id;
+    if (isSafeId(id) && match(source, id) && (!found || idOrder(id, found) > 0)) found = id;
   }
   return found;
 }
@@ -115,9 +120,12 @@ function restoreFromRaw(id: string): Item | null {
   const note = kpath('notes', 'sources', `${id}.md`);
   const tier = fs.existsSync(note) ? readDoc(note).data.tier : 'archive';
   const at = String(d.captured || now());
+  const url = sourceKey(d.source);
   return {
     id,
-    url: sourceKey(d.source),
+    url,
+    // 정규화하면 다른 글이 될 수 있는 주소는 원래 꼴도 남긴다. 다시 수집할 때 그 주소로 연다
+    fetch_url: String(d.source) !== url && URL.canParse(String(d.source)) ? String(d.source) : undefined,
     platform: String(d.platform || 'web'),
     status: 'done',
     memo: d.memo ? String(d.memo) : undefined,
@@ -147,7 +155,7 @@ function freshId(base: string): string {
 
 /** 원문이 지워진 항목을 처음부터 다시 수집하게 되돌린다 */
 const recapture = (item: Item, forceDeep?: boolean) =>
-  Object.assign(item, { status: 'queued', force_deep: !!(forceDeep || item.force_deep), tier: undefined, raw: undefined, relations: undefined, reduce_base: undefined, attempts: 0, dns_failures: undefined, error: undefined, waiting_stage: undefined } satisfies Partial<Item>);
+  Object.assign(item, { status: 'queued', force_deep: !!(forceDeep || item.force_deep), tier: undefined, raw: undefined, relations: undefined, reduce_base: undefined, attempts: 0, dns_failures: undefined, error: undefined, outage_alerted: undefined, waiting_stage: undefined } satisfies Partial<Item>);
 
 export function save(item: Item) {
   item.updated_at = now();
@@ -181,7 +189,7 @@ function findByKey(key: string, prefix: string | null): Item | undefined {
   const items = all();
   const queued = items.findLast((i) => (prefix ? i.url.startsWith(prefix) : i.url === key)); // 다시 수집한 글이면 새것
   if (queued) return queued;
-  const id = findRawId((source, id) => (prefix ? source.startsWith(prefix) : source === key || id.endsWith(`-${hash(key)}`)));
+  const id = findRawId((source, id) => (prefix ? source.startsWith(prefix) : source === key || id.replace(/(-[0-9a-f]{6,})-\d+$/, '$1').endsWith(`-${hash(key)}`)));
   return id ? (get(id) ?? undefined) : undefined;
 }
 

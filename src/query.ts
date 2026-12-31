@@ -103,19 +103,21 @@ function someTerms(terms: string[], types: string[] | undefined, limit: number, 
   if (!core.length || (terms.length === 1 && core[0] === terms[0])) return [];
   const d = idx();
   const { n, avg } = d.prepare('SELECT count(*) n, avg(length(body)) avg FROM docs').get() as any;
-  const find = d.prepare("SELECT path, type, title, body, length(body) len FROM docs WHERE title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'");
-  const found = new Map<string, { type: string; s: number; weight: number; term: string; best: number }>();
+  // 고른 종류만 읽는다. 본문이 긴 원문까지 읽어 점수를 매기면 그동안 다른 요청이 멈춘다
+  const only = types?.length ? ` AND type IN (${types.map(() => '?').join(',')})` : '';
+  const find = d.prepare(`SELECT path, title, body, length(body) len FROM docs WHERE (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')${only}`);
+  const found = new Map<string, { s: number; weight: number; term: string; best: number }>();
   let total = 0;
   for (const term of core) {
     const pat = `%${escLike(term)}%`;
     const head = new RegExp(`(?<![\\p{L}\\p{N}])${term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'giu');
     const count = (text: string) => text.match(head)?.length ?? 0;
-    const rows = (find.all(pat, pat) as any[]).map(({ title, body, ...r }) => ({ ...r, f: 5 * count(title) + count(body) })).filter((r) => r.f);
+    const rows = (find.all(pat, pat, ...(types || [])) as any[]).map(({ title, body, ...r }) => ({ ...r, f: 5 * count(title) + count(body) })).filter((r) => r.f);
     if (!rows.length) continue;
     const idf = Math.log(1 + (n - rows.length + 0.5) / (rows.length + 0.5)) * Math.min(1, [...term].length / 4) * (WEAK.test(term) ? 0.3 : 1);
     total += idf;
     for (const r of rows) {
-      const e = found.get(r.path) || { type: r.type, s: 0, weight: 0, term, best: 0 };
+      const e = found.get(r.path) || { s: 0, weight: 0, term, best: 0 };
       e.s += (idf * r.f * 2.2) / (r.f + 1.2 * (0.25 + (0.75 * r.len) / (avg || 1)));
       e.weight += idf;
       if (idf > e.best) (e.best = idf), (e.term = term);
@@ -124,7 +126,7 @@ function someTerms(terms: string[], types: string[] | undefined, limit: number, 
   }
   const get = d.prepare(`SELECT ${COLS}, d.body FROM docs d WHERE d.path = ?`);
   return [...found]
-    .filter(([p, e]) => !skip.has(p) && e.weight >= total / 2 && (!types?.length || types.includes(e.type)))
+    .filter(([p, e]) => !skip.has(p) && e.weight >= total / 2)
     .sort((a, b) => b[1].s - a[1].s)
     .slice(0, limit)
     .map(([p, e]) => ({ ...(get.get(p) as any), term: e.term, all: false }));
@@ -233,9 +235,10 @@ export function getDoc(key: string) {
   return null;
 }
 
-/** 본문의 offset부터 max자. 잘렸으면 이어 읽을 next_offset을 준다. 이모지 한 글자가 둘로 갈리지 않게 끝을 맞춘다 */
+/** 본문의 offset부터 max자. 잘렸으면 이어 읽을 next_offset을 준다. 이모지 한 글자가 둘로 갈리지 않게 처음과 끝을 맞춘다(offset은 실제로 읽은 자리) */
 export function bodyPart(body: string, offset = 0, max = 30_000) {
-  const from = Math.min(offset, body.length);
+  let from = Math.min(offset, body.length);
+  if (/[\udc00-\udfff]/.test(body[from] ?? '') && /[\ud800-\udbff]/.test(body[from - 1] ?? '')) from--;
   let to = Math.min(from + max, body.length);
   const c = body.charCodeAt(to - 1);
   if (to < body.length && c >= 0xd800 && c <= 0xdbff) to += to - from > 1 ? -1 : 1;

@@ -16,7 +16,7 @@ import { judgeNotes } from '../audit.ts';
 import { evidenceInRaw, forLlm, numbersNotInRaw, splitForLlm } from '../distill.ts';
 import { FIRST_CAPS, LATER_CAPS, cutSentences, explainedProse, explainerExists, lintExplained, normalizeExplained, reviewSentences, writeExplainer, type Caps, type Explained } from '../explain.ts';
 import { WRITING_RULES } from '../writing.ts';
-import { polishExplained } from './polish.ts';
+import { polishExplained, sideNotes, undoUnsupported, type Side } from './polish.ts';
 import type { SourceMeta } from './process.ts';
 
 function selfFile(name: string) {
@@ -125,10 +125,12 @@ class RejectedError extends Error {}
  * 원문이 뒷받침하는지 판정하고, 뒷받침이 확인되지 않은 문장은 코드가 지운다. 너무 많이 지워야 하면 쓰지 않는다.
  * 다른 모델이 없거나 사용량 제한이면 던진다(검수받지 않은 해설은 쓰지 않는다).
  */
-export async function reviewExplained(meta: SourceMeta, body: string, e: Explained, made: string[], fix?: (issues: string[]) => Promise<Explained>): Promise<Explained> {
+export async function reviewExplained(meta: SourceMeta, body: string, e: Explained, made: string[], fix?: (issues: string[]) => Promise<Explained>, sides: Side[] = []): Promise<Explained> {
   const sentences = reviewSentences(e);
   if (!sentences.length) throw new Error('검수할 문장 없음');
-  const r = await judgeNotes(String(meta.title), body, [{ name: '해설', sentences }], made, config.llm.review);
+  const r = await judgeNotes(String(meta.title), body, [{ name: '해설', sentences }, ...sideNotes(sides)], made, config.llm.review);
+  // 고쳐 쓴 인용 풀이는 해설 문장과 따로 본다: 뒷받침되지 않으면 처음 쓴 풀이로 되돌리고, 버릴지 정하는 비율에는 넣지 않는다
+  if (sides.length) undoUnsupported(sides, r.rows.splice(-sides.length));
   const bad = new Set(r.rows.map((row, i) => (row.verdict === 'supported' ? -1 : i)).filter((i) => i >= 0));
   if (bad.size >= 2 && bad.size / sentences.length > config.limits.explainMaxCutRate) {
     // 버리기 전에 지적을 한 번 돌려주고 다시 쓰게 한다. 새 해설도 같은 문턱으로 처음부터 검수받는다
@@ -175,10 +177,14 @@ export async function explain(meta: SourceMeta, body: string, opts: { claims?: s
     }
   }
   const drafted = structuredClone(value);
-  let polisher = '';
+  const writers = [...providers];
+  let polished = false;
+  let sides: Side[] = [];
   if (config.limits.polishOnDistill) {
     const p = await polishExplained(String(meta.title), body, text.slice(0, config.limits.rawCharsForLlm * parts.length), value);
-    if (p.provider && !providers.includes(p.provider)) providers.push((polisher = p.provider));
+    polished = !!p.provider;
+    sides = p.sides;
+    if (p.provider && !providers.includes(p.provider)) providers.push(p.provider);
   }
   if (config.limits.reviewOnDistill) {
     // 한 구간짜리 글만 다시 쓴다(여러 구간을 이어 붙인 해설은 어느 구간을 고칠지 한 번에 묻기 어렵다)
@@ -187,12 +193,13 @@ export async function explain(meta: SourceMeta, body: string, opts: { claims?: s
       if (!providers.includes(r.provider)) providers.push(r.provider);
       return r.value;
     };
-    value = await reviewExplained(meta, body, value, providers, fix).catch((e) => {
+    value = await reviewExplained(meta, body, value, providers, fix, sides).catch((e) => {
       // 증류와 같다: 고친 해설을 검수하지 못했으면(한도·장애·남은 모델 없음) 고치기 전 해설로 검수받는다. 검수한 끝에 버린 것은 그대로 버린다
-      if (!polisher || e instanceof RejectedError) throw e;
+      // 쓴 모델이 고치기도 했으면 되돌려도 맡길 모델이 늘지 않는다
+      if (!polished || e instanceof RejectedError || providers.length === writers.length) throw e;
       log('explain: 고친 해설을 검수하지 못해 고치기 전 해설로 되돌리고 다시 검수합니다:', String(e.message).slice(0, 160));
       value = drafted;
-      providers.splice(providers.indexOf(polisher), 1);
+      providers.splice(0, providers.length, ...writers);
       return reviewExplained(meta, body, value, providers, fix);
     });
   }

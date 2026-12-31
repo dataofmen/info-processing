@@ -3,14 +3,16 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { config, kpath } from '../config.ts';
 import * as Q from '../queue.ts';
-import { LimitError, ask, isUsageLimit, OUTAGE_LABEL, pauseReason } from '../llm/runners.ts';
+import { LimitError, ask, isUsageLimit, pauseReason } from '../llm/runners.ts';
 import { gitCommit, gitFailureReason, gitRevert, wikiAlias, log, now, readDoc, slugify, stringifyDoc, writeFile } from '../util.ts';
 import { verifyAll } from '../verify.ts';
 import { judgeNotes, splitSentences } from '../audit.ts';
 import { connectExplainer, explainerExists, explainerRel, writeExplainer, type Explained } from '../explain.ts';
 import { explain } from './explain.ts';
-import { polishReduced } from './polish.ts';
+import { polishReduced, sideNotes, undoUnsupported, type Side } from './polish.ts';
+import { ownClaims, unlinkRemoved } from './replace.ts';
 import { notify } from '../notify.ts';
+import { dropCandidatesFor } from '../relations.ts';
 import { outageMessage, processedMessage, type Links, type NotifyMessage, type SourceInfo } from '../notify-text.ts';
 import { WRITING_RULES, lintProse } from '../writing.ts';
 import { DISTILL_VERSION, MAX_QUOTE, asGuess, evidenceInRaw, flat, isGuess, polite, safe, forLlm, isClaimSentence, lintClaim, mainLength, maxClaims, normalizeClaim, numbersNotInRaw, renderClaim, splitForLlm, type Claim, type Quote } from '../distill.ts';
@@ -277,22 +279,28 @@ export async function distill(meta: SourceMeta, body: string, deep: boolean, ord
       break;
     }
   }
-  const drafted = structuredClone({ summary: value.summary, why_saved: value.why_saved, claims: value.claims });
-  let polisher = '';
+  const drafted = structuredClone({ summary: value.summary, claims: value.claims });
+  const writers = [...providers];
+  let polished = false;
+  let sides: Side[] = [];
   if (config.limits.polishOnDistill) {
     const p = await polishReduced(String(meta.title), body, text.slice(0, config.limits.rawCharsForLlm * parts.length), value);
-    if (p.provider && !providers.includes(p.provider)) providers.push((polisher = p.provider));
+    polished = !!p.provider;
+    sides = p.sides;
+    if (p.provider && !providers.includes(p.provider)) providers.push(p.provider);
   }
   // 쓰기 전에 다른 모델이 문장마다 원문과 대조한다. 재증류(strict)는 검수 없이 옛 노트를 바꾸지 않는다
   if (deep && value.claims.length && config.limits.reviewOnDistill) {
     try {
-      const rv = await reviewClaims(meta, body, value.claims, providers, order).catch((e) => {
+      const rv = await reviewClaims(meta, body, value.claims, providers, order, sides).catch((e) => {
         // 고친 모델은 검수를 맡지 못한다. 그래서 어떤 이유로든 검수가 끝나지 못하면(한도·장애·남은 모델 없음),
         // 고치기 전 글로 돌아가 그 모델까지 검수를 맡긴다. 이것도 실패하면 검수받지 않은 고친 글이 아니라 처음 쓴 글이 남는다
-        if (!polisher) throw e;
+        if (!polished) throw e;
         log('reduce: 고친 글을 검수하지 못해 고치기 전 글로 되돌리고 다시 검수합니다:', String(e.message).slice(0, 160));
         Object.assign(value, drafted);
-        providers.splice(providers.indexOf(polisher), 1);
+        // 쓴 모델이 고치기도 했으면 되돌려도 맡길 모델이 늘지 않는다. 처음 쓴 글만 남기고 실패를 알린다
+        if (providers.length === writers.length) throw e;
+        providers.splice(0, providers.length, ...writers);
         return reviewClaims(meta, body, value.claims, providers, order);
       });
       value.claims = rv.claims;
@@ -302,6 +310,11 @@ export async function distill(meta: SourceMeta, body: string, deep: boolean, ord
       if (!(e instanceof InitialReviewError) || strict) throw e;
       log('reduce 검수 실패 — 검수 없이 씁니다(노트에 reviewed 표시 없음):', String(e.message).slice(0, 160));
     }
+  }
+  // 주장이 없는 글(가볍게 등)은 위의 검수가 없다. 고친 요약만 따로 검수하고, 검수하지 못하면 처음 쓴 요약을 쓴다
+  if (sides.length && !(deep && drafted.claims.length) && config.limits.reviewOnDistill) {
+    const rows = await judgeNotes(String(meta.title), body, sideNotes(sides), providers, config.llm.review).then((r) => r.rows, (e) => (log('reduce: 고친 요약을 검수하지 못해 처음 쓴 요약을 씁니다:', String(e.message).slice(0, 160)), []));
+    if (undoUnsupported(sides, rows) === sides.length) providers.splice(0, providers.length, ...writers);
   }
   if (value.claims.length) value.no_claims_reason = undefined;
   value.covered = Math.min(done, covered);
@@ -336,17 +349,19 @@ ${text}
 /**
  * 증류한 주장을 쓰기 전에 다른 모델에게 제목·본문 문장마다 원문 대조를 받는다. 지적된 문장은 증류기가 한 번 고쳐 쓰고,
  * 다시 검수해도 원문 밖이면 그 문장을 지운다(제목이 끝내 원문 밖이거나 본문이 비면 주장을 버린다).
+ * sides는 고쳐 쓰기가 바꾼 보조 항목이다. 첫 검수에서 함께 묻고, 뒷받침되지 않은 것은 처음 쓴 글로 되돌린다.
  * 사용량 제한이면 LimitError.
  */
-export async function reviewClaims(meta: SourceMeta, body: string, claims: Claim[], made: string[], order = config.llm.reduce): Promise<{ claims: Claim[]; stats: ReviewStats }> {
+export async function reviewClaims(meta: SourceMeta, body: string, claims: Claim[], made: string[], order = config.llm.reduce, sides: Side[] = []): Promise<{ claims: Claim[]; stats: ReviewStats }> {
   const text = forLlm(body).slice(0, config.limits.rawCharsForLlm * config.limits.reduceChunks);
   // (추정)이 붙지 않은 용어 풀이도 원문이 말한 뜻인지 함께 묻는다. 문장 순서는 제목, 본문, 용어 풀이다
   const plainTerms = (c: Claim) => (c.terms || []).filter((t) => !isGuess(t.text));
   const asNotes = (cs: Claim[]) => cs.map((c) => ({ name: c.title, titleFirst: true, sentences: [c.title, ...splitSentences(c.body), ...plainTerms(c).map((t) => `[용어 풀이] ${t.term}: ${t.text}`)] }));
-  const first = await judgeNotes(String(meta.title), body, asNotes(claims), made, config.llm.review).catch((error: Error) => {
+  const first = await judgeNotes(String(meta.title), body, [...asNotes(claims), ...sideNotes(sides)], made, config.llm.review).catch((error: Error) => {
     if (isUsageLimit(error)) throw error;
     throw new InitialReviewError(error.message, { cause: error });
   });
+  if (sides.length) undoUnsupported(sides, first.rows.splice(-sides.length));
   const stats: ReviewStats = { provider: first.provider, sentences: first.rows.length, flagged: 0, fixed: 0, cut_sentences: 0, cut_claims: 0 };
   // 판정은 노트 순서·문장 순서대로 온다
   const perClaim = (rows: typeof first.rows, cs: Claim[]) => {
@@ -555,15 +570,15 @@ function sourceOf(item: Q.Item, data?: { title?: string; author?: string }): Sou
 }
 
 /** 알림은 부가 기능이다. 문구를 만들다 실패해도 이미 커밋한 글을 failed로 바꾸지 않는다 */
-async function notifyProcessed(make: () => string | NotifyMessage) {
+async function notifyProcessed(make: () => string | NotifyMessage): Promise<boolean> {
   let msg: string | NotifyMessage;
   try {
     msg = make();
   } catch (e: any) {
     log('알림 문구 생성 실패(처리 결과에는 영향 없음):', String(e?.message).slice(0, 160));
-    return;
+    return false;
   }
-  await notify(msg);
+  return (await notify(msg)) !== false;
 }
 
 /** 알림 링크 재료. 원자 노트는 writeReduced가 쓴 notes/<이름>.md에서 이름을 얻는다(제목과 파일 이름이 다를 수 있다) */
@@ -619,7 +634,8 @@ export async function runProcess() {
         continue;
       }
       const saved = committedReduce(item);
-      if (saved) {
+      // 커밋한 뒤 사람이 깊게로 올렸으면 가볍게 끝낸 결과로 마무리하지 않는다
+      if (saved && !(item.tier === 'deep' && saved.tier !== 'deep')) {
         // 커밋까지 끝나고 상태만 못 적은 글이다. 다시 증류하면 같은 노트가 한 벌 더 생긴다
         save({ status: 'reduced', tier: saved.tier || item.tier, waiting_stage: undefined, error: undefined, reduce_base: undefined, relations: saved.claims ? 'pending' : undefined });
         done++;
@@ -644,10 +660,17 @@ export async function runProcess() {
         queue.push(id);
         continue;
       }
+      // 원문이 지워져 같은 글을 다시 수집했으면 지난번 노트가 남아 있다. 새 노트로 바꾼다(재증류와 같다)
+      const old = ownClaims(id);
+      if (old.length && !r.value.claims.length && r.value.review?.cut_claims) throw new Error(`검수 뒤 대체할 주장이 남지 않아 기존 노트 ${old.length}개를 보존함`);
       let written: string[] = [];
+      let gone: string[] = [];
       try {
+        for (const n of old) fs.rmSync(kpath('notes', `${n}.md`));
         written = writeReduced(item, raw, r.value, r.provider);
-        const problems = verifyAll({ only: written });
+        const names = new Set(written.map((w) => path.basename(w, '.md')));
+        gone = old.filter((n) => !names.has(n));
+        const problems = verifyAll({ only: [...new Set([...written, ...unlinkRemoved(gone)])] });
         if (problems.length) throw new Error(`verify 실패(되돌림): ${problems.slice(0, 3).join(' / ')}`);
         if (explained && !addExplainer(item.id, written, explained)) explained = undefined;
         save({ reduce_base: headOf(), tier: item.tier });
@@ -657,24 +680,30 @@ export async function runProcess() {
         gitRevert(config.knowledgeDir);
         throw e;
       }
+      try {
+        dropCandidatesFor(gone);
+      } catch (e: any) {
+        log(`reduce ${item.id}: 관계 후보 정리 실패(노트는 바뀌었음):`, String(e.message).slice(0, 160));
+      }
       if (r.value.dropped || r.value.lint.length) log(`reduce ${item.id}: 근거 없는 주장 ${r.value.dropped}건 버림 · 형식 주의 ${r.value.lint.length}건`);
       // 새로 증류한 claim만 관계 제안 대상이다(주제에 엮인 뒤 relate 단계가 본다). 기존 claim은 소급하지 않는다
-      save({ status: 'reduced', waiting_stage: undefined, error: undefined, reduce_base: undefined, relations: r.value.claims.length ? 'pending' : undefined });
+      save({ status: 'reduced', waiting_stage: undefined, error: undefined, outage_alerted: undefined, reduce_base: undefined, relations: r.value.claims.length ? 'pending' : undefined });
       done++;
       log(`reduce ${item.id} → ${r.value.claims.length}개 노트 (${r.provider})${explained ? ` · 해설 노트 (${explained.provider})` : ''}`);
       await notifyProcessed(() => processedMessage(sourceOf(item, raw.data), { kind: 'notes', claims: r.value.claims.length, explainer: !!explained, demoted }, linksOf(item, written)));
     } catch (e: any) {
       if (e instanceof LimitError) {
-        // 연결 문제(로그인 만료 등)는 사람이 고쳐야 풀린다. 같은 글이 이미 그 이유로 멈춰 있었으면 다시 알리지 않는다
-        const alert = e.reason === 'outage' && !String(item.error || '').startsWith(OUTAGE_LABEL);
-        save({ status: 'waiting', waiting_stage: item.status === 'waiting' ? item.waiting_stage : item.status, error: e.message });
+        // 연결 문제(로그인 만료 등)는 사람이 고쳐야 풀린다. 이 글로 이미 알렸으면 다시 알리지 않는다(보내지 못했으면 다음에 다시 알린다)
+        const outage = e.reason === 'outage';
+        const alert = outage && !item.outage_alerted;
+        save({ status: 'waiting', waiting_stage: item.status === 'waiting' ? item.waiting_stage : item.status, error: e.message, outage_alerted: outage ? item.outage_alerted : undefined });
         log(`process: ${pauseReason(e)} — 다음 실행으로 미룸`);
-        if (alert) await notifyProcessed(() => outageMessage(e.message, config.webUrl));
+        if (alert && (await notifyProcessed(() => outageMessage(e.message, config.webUrl)))) save({ outage_alerted: true });
         break;
       }
       const errMsg = e?.stderr ? gitFailureReason(e) : String(e?.message || e);
       log('process 실패', item.id, errMsg);
-      save({ status: 'failed', error: errMsg });
+      save({ status: 'failed', error: errMsg, outage_alerted: undefined });
       await notifyProcessed(() => processedMessage(sourceOf(item), { kind: 'failed', error: errMsg, rawSaved: !!item.raw && fs.existsSync(kpath(item.raw)) }, linksOf(item)));
     }
   }

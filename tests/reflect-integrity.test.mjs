@@ -66,6 +66,7 @@ const SRC = '20261201-web-aaaaaaaa';
 writeFile(path.join(K, `raw/2026/12/${SRC}.raw.md`), stringifyDoc({ type: 'raw', title: '원문', source: 'https://example.com/a' }, '본문'));
 writeFile(path.join(K, `notes/sources/${SRC}.md`), stringifyDoc({ type: 'source', id: SRC, title: '원문', tier: 'deep', raw: `raw/2026/12/${SRC}.raw.md`, reflected: true }, `# 원문\n\n[[${SRC}.raw]]`));
 const claim = (name, reflected = false) => writeFile(path.join(K, `notes/${name}.md`), stringifyDoc({ type: 'claim', title: name, sources: [SRC], created: '2026-12-01', reflected }, `# ${name}\n\n${name}는 본문이다.\n\n---\n출처: [[${SRC}|원문]]`));
+const load = (dir) => fs.readdirSync(path.join(K, dir), { recursive: true }).filter((f) => f.endsWith('.md')).map((f) => ({ file: path.join(K, dir, f), ...doc(path.join(dir, f)) }));
 const entry = (title, notes, extra = {}) => ({ title, description: '설명이다', notes: notes.map((note) => ({ note, line: `${note}을 설명한다` })), refs: [], ...extra });
 const overview = (title, text) => ({ topics: [{ title, overview: text }] });
 
@@ -233,4 +234,73 @@ test('a commit by another stage that touched the source note is not taken for a 
   assert.equal(prompts.length, 1, 'the model is asked');
   assert.equal(Q.get(id).status, 'reduced');
   Q.save({ ...Q.get(id), status: 'done' });
+});
+
+test('a text captured again replaces its old claims in one commit', async () => {
+  const id = captured('deep', '다시 받은 글');
+  replies = [reduced('처음 받은 글의 주장은 이렇다')];
+  await runProcess();
+  const topicFile = path.join(K, 'topics/다시 받은 주제.md');
+  writeFile(topicFile, stringifyDoc({ type: 'topic', title: '다시 받은 주제', overview: 2, notes_count: 2 }, '# 다시 받은 주제\n\n## 개요\n개요다 [[처음 받은 글의 주장은 이렇다]].\n\n## 노트\n- [[처음 받은 글의 주장은 이렇다]] — 하나\n- [[첫째 주장이다]] — 둘'));
+  gitCommit(K, 'topic');
+  const base = git('rev-parse', 'HEAD');
+  Q.save({ ...Q.get(id), status: 'triaged', tier: 'deep', relations: undefined });
+  replies = [reduced('다시 받은 글의 주장은 저렇다')];
+  assert.equal(await runProcess(), 1);
+  assert.ok(!fs.existsSync(path.join(K, 'notes/처음 받은 글의 주장은 이렇다.md')));
+  assert.deepEqual(doc(`notes/sources/${id}.md`).data.claims, ['다시 받은 글의 주장은 저렇다']);
+  assert.deepEqual(listed('다시 받은 주제'), ['첫째 주장이다']);
+  assert.equal(git('rev-list', '--count', `${base}..HEAD`), '1');
+  assert.deepEqual(verifyAll(), []);
+  assert.equal(git('status', '--porcelain'), '');
+});
+
+test("a '!' that arrived after a light commit is not closed with the light result", async () => {
+  const id = captured('light', '가볍게 끝난 글');
+  replies = [reduced()];
+  await runProcess();
+  Q.save({ ...Q.get(id), status: 'triaged', tier: 'deep', reduce_base: git('rev-parse', 'HEAD~1') });
+  replies = [reduced('나중에 올린 글도 깊게 다시 쓴다')];
+  assert.equal(await runProcess(), 1);
+  assert.equal(doc(`notes/sources/${id}.md`).data.tier, 'deep');
+  assert.ok(fs.existsSync(path.join(K, 'notes/나중에 올린 글도 깊게 다시 쓴다.md')));
+});
+
+test('an overview must cite a note on its own list, whatever form the link takes', async () => {
+  writeFile(path.join(K, 'topics/인용 주제.md'), stringifyDoc({ type: 'topic', title: '인용 주제', overview: 'pending' }, '# 인용 주제\n\n## 개요\n옛 개요 [[첫째 주장이다]].\n\n## 노트\n- [[첫째 주장이다]] — 하나'));
+  gitCommit(K, 'seed');
+  replies = [overview('인용 주제', '딴 노트를 인용한다 [[없는 노트#절]].')];
+  assert.equal(await refreshOverviews(0), 0);
+  assert.match(topic('인용 주제').body, /옛 개요/);
+  replies = [overview('인용 주제', '새 개요다 [[첫째 주장이다]]. 덧붙인다 [[없는 노트#절]].')];
+  assert.equal(await refreshOverviews(0), 1);
+  assert.ok(!topic('인용 주제').body.includes('[[없는 노트'));
+  assert.deepEqual(verifyAll(), []);
+});
+
+test('a topic with only reference sources gets its overview, and the caller learns that overviews changed', async () => {
+  writeFile(path.join(K, 'topics/자료 주제.md'), stringifyDoc({ type: 'topic', title: '자료 주제', overview: 'pending' }, `# 자료 주제\n\n## 개요\n옛 개요 [[${SRC}|원문]].\n\n## 참고 자료\n- [[${SRC}|원문]] — 자료`));
+  for (const s of load('notes')) if (s.data.reflected === false) writeFile(s.file, stringifyDoc({ ...s.data, reflected: true }, s.body));
+  gitCommit(K, 'seed');
+  replies = [overview('자료 주제', `자료를 묶은 개요다 [[${SRC}|원문]].`)];
+  const more = {};
+  assert.equal(await runReflect(more), 0);
+  assert.equal(more.overviews, 1);
+  assert.equal(topic('자료 주제').data.overview, 2);
+});
+
+test('new topics never overwrite each other, and one topic named twice keeps both sets of notes', async () => {
+  for (const c of ['가 주장이다', '나 주장이다', '다 주장이다', '라 주장이다']) claim(c);
+  claim('겹치는 이름', true);
+  writeFile(path.join(K, 'topics/겹치는 이름 (주제).md'), stringifyDoc({ type: 'topic', title: '다른 제목의 주제', overview: 2 }, '# 다른 제목의 주제\n\n## 개요\n있던 개요 [[첫째 주장이다]].\n\n## 노트\n- [[첫째 주장이다]] — 하나'));
+  gitCommit(K, 'seed');
+  // 파일 이름과 제목으로 같은 주제를 두 번 가리킨다
+  replies = [
+    { topics: [entry('겹치는 이름', ['가 주장이다', '나 주장이다']), entry('다른 제목의 주제', ['다 주장이다']), entry('겹치는 이름 (주제)', ['라 주장이다'])], related: [] },
+    { topics: [{ title: '겹치는 이름', overview: '묶는다 [[가 주장이다]].' }, { title: '다른 제목의 주제', overview: '묶는다 [[다 주장이다]].' }] },
+  ];
+  await runReflect();
+  assert.deepEqual(listed('겹치는 이름 (주제 2)').sort(), ['가 주장이다', '나 주장이다']);
+  assert.deepEqual(listed('겹치는 이름 (주제)').sort(), ['다 주장이다', '라 주장이다', '첫째 주장이다']);
+  assert.deepEqual(verifyAll(), []);
 });

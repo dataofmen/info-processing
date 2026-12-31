@@ -11,12 +11,15 @@ import path from 'node:path';
 import { config, kpath } from '../config.ts';
 import { LimitError, pauseReason } from '../llm/runners.ts';
 import { gitCommit, gitRevert, log, now, readDoc, readStateFile, keepCorrupt, stringifyDoc, walk, writeFile, writeJson } from '../util.ts';
-import { LINK_RE, RELATION_TYPES, relationTarget, verifyAll } from '../verify.ts';
+import { verifyAll } from '../verify.ts';
 import { DISTILL_VERSION } from '../distill.ts';
 import { dropCandidatesFor } from '../relations.ts';
 import { connectExplainer } from '../explain.ts';
 import type { AuditSummary } from '../audit.ts';
 import { distill, writeReduced } from './process.ts';
+import { listLine, ownClaims, unlinkRemoved } from './replace.ts';
+
+export { unlinkRemoved } from './replace.ts';
 
 /** 재증류 한 번의 기록. 사람이 확인하지 않아도 되게 하는 증거다 */
 export type Run = {
@@ -95,46 +98,6 @@ export function retryRedistill(): number {
   return n;
 }
 
-const listLine = (l: string) => /^\s*[-*] /.test(l);
-
-/**
- * 사라진 원자 노트를 가리키던 곳을 정리한다. 목록 줄의 첫 링크가 사라진 노트면 그 줄을 지우고,
- * 문장 속 링크는 글자만 남긴다. 관계 속성에서도 뺀다. 고친 파일의 상대 경로를 돌려준다.
- */
-export function unlinkRemoved(gone: string[]): string[] {
-  if (!gone.length) return [];
-  const dead = new Set(gone);
-  const needles = gone.map((n) => `[[${n}`);
-  const touched: string[] = [];
-  for (const f of [...walk(kpath('notes')), ...walk(kpath('topics'))]) {
-    const text = fs.readFileSync(f, 'utf8');
-    if (!needles.some((n) => text.includes(n))) continue;
-    const { data, body } = readDoc(f);
-    const isDead = (name: string) => dead.has(name.trim());
-    const lines = body
-      .split('\n')
-      .filter((l) => !(listLine(l) && isDead([...l.matchAll(LINK_RE)][0]?.[1] || '')))
-      .map((l) => l.replace(LINK_RE, (all, name, alias) => (isDead(name) ? alias || name.trim() : all)));
-    // 목록이 비어 버린 관련·관계 머리글은 지운다
-    let next = lines.join('\n').replace(/\n## (관련|관계)\n+(?=\n## |\n---\n|$)/g, '\n');
-    next = next.replace(/\n{3,}/g, '\n\n');
-    for (const key of RELATION_TYPES) {
-      if (!Array.isArray(data[key])) continue;
-      data[key] = data[key].filter((v: unknown) => !isDead(relationTarget(v) || ''));
-      if (!data[key].length) delete data[key];
-    }
-    if (data.type === 'topic') {
-      const count = (heading: string) => (next.match(new RegExp(`## ${heading}\\n([\\s\\S]*?)(?=\\n## |$)`))?.[1] || '').split('\n').filter(listLine).length;
-      data.notes_count = count('노트');
-      data.refs_count = count('참고 자료');
-      data.updated = now();
-    }
-    writeFile(f, stringifyDoc(data, next));
-    touched.push(path.relative(config.knowledgeDir, f));
-  }
-  return touched;
-}
-
 /** 노트도 참고 자료도 없는 주제 지도를 지운다(재증류가 모두 끝난 뒤에 쓴다). 지운 주제 이름을 돌려준다 */
 export function pruneEmptyTopics(): string[] {
   const removed: string[] = [];
@@ -196,13 +159,7 @@ async function redistillOne(id: string) {
   const src = readDoc(sourceFile(id));
   const raw = readDoc(kpath(String(src.data.raw)));
   const memo = src.body.match(/## 왜 저장했나\n(.+) \(사용자 메모\)/)?.[1];
-  // 이 출처에서만 나온 노트만 바꾼다
-  const old = (Array.isArray(src.data.claims) ? src.data.claims.map(String) : []).filter((n: string) => {
-    const f = kpath('notes', `${n}.md`);
-    if (n !== path.basename(n) || !fs.existsSync(f)) return false;
-    const d = readDoc(f).data;
-    return d.type === 'claim' && Array.isArray(d.sources) && d.sources.length === 1 && String(d.sources[0]) === id;
-  });
+  const old = ownClaims(id);
   // strict: 긴 글의 뒷구간이 실패하면 앞 구간만으로 옛 노트를 바꾸지 않는다
   const r = await distill({ ...raw.data, memo }, raw.body, true, config.llm.redistill, true);
   if (old.length && !r.value.claims.length && r.value.review?.cut_claims) {

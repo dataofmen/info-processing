@@ -164,7 +164,7 @@ let sendHoldUntil = 0; // 429를 받으면 이 시각 전에는 어떤 메시지
  * 전송되지 않은 것이 확실할 때(연결 전 실패, 429·500·502·503 응답)만 다시 보낸다.
  * 보낸 뒤 응답을 못 받았으면 이미 도착했을 수 있어 다시 보내지 않는다.
  */
-export async function telegramSend(payload: Record<string, unknown>): Promise<{ ok: boolean; detail: string }> {
+export async function telegramSend(payload: Record<string, unknown>): Promise<{ ok: boolean; detail: string; maybe?: boolean }> {
   const { sendDelaysMs, maxWaitMs } = telegramRetry;
   for (let i = 0; ; i++) {
     const hold = sendHoldUntil - Date.now();
@@ -172,6 +172,7 @@ export async function telegramSend(payload: Record<string, unknown>): Promise<{ 
     if (hold > 0) await sleep(hold);
     let detail: string;
     let again: boolean;
+    let maybe = false;
     try {
       const r = await telegramCall('sendMessage', payload, 10_000);
       if (r.ok) return { ok: true, detail: '전송됨' };
@@ -181,9 +182,10 @@ export async function telegramSend(payload: Record<string, unknown>): Promise<{ 
     } catch (e: any) {
       detail = String(e?.message || e);
       again = e instanceof TelegramError && !e.maybeSent;
-      if (!again) detail += ', 도착했는지 확인하지 못함';
+      maybe = !again;
+      if (maybe) detail += ', 도착했는지 확인하지 못함';
     }
-    if (!again || i >= sendDelaysMs.length) return { ok: false, detail };
+    if (!again || i >= sendDelaysMs.length) return { ok: false, detail, maybe };
     if (sendHoldUntil <= Date.now()) await sleep(sendDelaysMs[i]);
   }
 }
@@ -238,13 +240,14 @@ function formatForLog(text: string, entities?: TextLinkEntity[]): string {
   return out + text.slice(pos);
 }
 
-export async function notify(msg: string | NotifyMessage) {
+/** 보내지 못한 것이 확실하면 false. 보냈거나, 도착했을 수 있거나, 텔레그램을 쓰지 않아 로그로만 남겼으면 true */
+export async function notify(msg: string | NotifyMessage): Promise<boolean> {
   const text = typeof msg === 'string' ? msg : msg.text;
   const rawEntities = typeof msg === 'string' ? undefined : msg.entities;
   const { botToken, chatId } = config.telegram;
   if (!botToken || !chatId) {
     log('[알림]', formatForLog(text, rawEntities).replace(/\n/g, ' | '));
-    return;
+    return true;
   }
   const truncated = text.length > MAX_TEXT;
   const maxEnd = truncated ? MAX_TEXT - 3 : text.length;
@@ -259,4 +262,5 @@ export async function notify(msg: string | NotifyMessage) {
   const r = await telegramSend(payload);
   if (!r.ok) log('telegram 전송 실패', r.detail);
   record(r.ok, r.ok ? r.detail : `전송 실패(${r.detail})`);
+  return r.ok || !!r.maybe;
 }

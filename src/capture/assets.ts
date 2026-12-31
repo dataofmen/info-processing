@@ -42,13 +42,14 @@ export function isSupportedImage(buf: Buffer, contentType: string): boolean {
 
 type AssetDeps = { download?: typeof download; fetch?: typeof fetch; now?: () => number; signal?: AbortSignal };
 
-async function imgurAccessToken(fetchFn: typeof fetch, nowMs: number): Promise<string | null> {
+async function imgurAccessToken(fetchFn: typeof fetch, nowMs: number, signal?: AbortSignal): Promise<string | null> {
   const { clientId, clientSecret, refreshToken } = config.imgur;
   if (!clientId) return null;
   if (!clientSecret || !refreshToken) return null; // 익명 업로드는 보존성이 약해 쓰지 않는다
   if (imgurToken && imgurToken.exp > nowMs) return imgurToken.token;
   const r = await fetchFn('https://api.imgur.com/oauth2/token', {
     method: 'POST',
+    signal,
     body: new URLSearchParams({ refresh_token: refreshToken, client_id: clientId, client_secret: clientSecret, grant_type: 'refresh_token' }),
   });
   if (!r.ok) throw new Error(`Imgur 토큰 갱신 실패 ${r.status}`);
@@ -61,16 +62,16 @@ async function uploadImgur(buf: Buffer, title: string, filename = 'image.webp', 
   const fetchFn = deps?.fetch ?? globalThis.fetch;
   const nowFn = deps?.now ?? Date.now;
   if (nowFn() < imgurBlockedUntil) return null;
-  const token = await imgurAccessToken(fetchFn, nowFn()).catch((e) => {
+  const token = await imgurAccessToken(fetchFn, nowFn(), deps?.signal).catch((e) => {
     log(e.message);
     return null;
   });
-  if (!token) return null;
+  if (!token || deps?.signal?.aborted) return null; // 시간이 지났으면 올리지 않는다(쓰지 않을 공개 사진이 남는다)
   const form = new FormData();
   form.append('image', new Blob([new Uint8Array(buf)]), filename);
   form.append('type', 'file');
   form.append('title', title.slice(0, 120));
-  const r = await fetchFn('https://api.imgur.com/3/image', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form });
+  const r = await fetchFn('https://api.imgur.com/3/image', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form, signal: deps?.signal });
   if (r.status === 429) {
     const waitMs = parseRetryAfterMs(r.headers.get('retry-after'), nowFn());
     imgurBlockedUntil = nowFn() + waitMs;

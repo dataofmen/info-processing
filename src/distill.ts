@@ -130,18 +130,19 @@ export function evidenceInRaw(quote: string, raw: string | null): boolean {
  * 단위를 바꿔 쓴 숫자(1.5 million → 150만)도 걸리므로 버리지는 않고 표시만 한다.
  */
 /** 원문의 "63.6 billion"·"3B"를 한국어 단위로 옮긴 표현("636억"). 단위를 정확히 옮긴 숫자는 지어낸 것이 아니다. 단위까지 맞아야 한다("8B"가 "80%"를 통과시키지 않게) */
+const digits = (s: string) => s.replace(/(?<=\d),(?=\d)/g, '').replace(/(?<![\d.])\.(?=\d)/g, '0.');
 function koreanUnits(raw: string): Set<string> {
   const out = new Set<string>();
   const scale: Record<string, number> = { thousand: 1e3, k: 1e3, million: 1e6, m: 1e6, billion: 1e9, bn: 1e9, b: 1e9, trillion: 1e12, t: 1e12 };
   const add = (n: number, unit = '') => out.add(`${Number(n.toPrecision(12))}${unit}`);
-  for (const m of raw.replace(/(?<=\d),(?=\d)/g, '').matchAll(/(\d+(?:\.\d+)?)[ -]?(thousand|million|billion|trillion|bn|[kmbt])(?![a-z])/gi)) {
+  for (const m of digits(raw).matchAll(/(\d+(?:\.\d+)?)[ -]?(thousand|million|billion|trillion|bn|[kmbt])(?![a-z])/gi)) {
     const v = Math.round(Number(m[1]) * scale[m[2].toLowerCase()]);
     add(v);
     for (const [unit, name] of [[1e4, '만'], [1e8, '억'], [1e12, '조']] as const) if (v >= unit) add(v / unit, name);
-    // "1조 1910억"처럼 나눠 쓴 꼴
-    add(Math.floor(v / 1e12), '조');
-    add(Math.floor((v % 1e12) / 1e8), '억');
-    add(Math.floor((v % 1e8) / 1e4), '만');
+    // "1조 1910억"처럼 나눠 쓴 꼴. 앞자리만 쓴 것("1조")은 되지만 뒷자리만 떼어 쓴 "1910억"은 다른 금액이다
+    const units: [number, string][] = [[Math.floor(v / 1e12), '조'], [Math.floor((v % 1e12) / 1e8), '억'], [Math.floor((v % 1e8) / 1e4), '만']];
+    const shown = units.filter(([n]) => n).map(([n, name]) => `${n}${name}`);
+    for (let i = 1; i <= shown.length; i++) out.add(shown.slice(0, i).join(''));
   }
   return out;
 }
@@ -149,10 +150,12 @@ function koreanUnits(raw: string): Set<string> {
 export function numbersNotInRaw(text: string, raw: string): string[] {
   // 숫자 토큰끼리 비교한다(12가 312 안에 들어 있다고 통과하지 않게). 1,200과 1200은 같은 숫자다
   // .69와 0.69도 같은 숫자다. "300~500억"의 300과 "150여만"의 150에도 뒤의 단위가 걸린다
-  const tokens = (s: string) => [...s.replace(/(?<=\d),(?=\d)/g, '').replace(/(?<![\d.])\.(?=\d)/g, '0.').matchAll(/(\d+(?:\.\d+)?)(?=(?:\s?[~〜∼–-]\s?\d+(?:\.\d+)?)?여?\s?([만억조])?)/g)].map((m) => ({ n: m[1], unit: m[2] || '' }));
+  const tokens = (s: string) => [...digits(s).matchAll(/(\d+(?:\.\d+)?)(?=(?:\s?[~〜∼–-]\s?\d+(?:\.\d+)?)?여?\s?([만억조])?)/g)].map((m) => ({ n: m[1], unit: m[2] || '' }));
   const known = new Set(tokens(raw).map((t) => t.n));
   const scaled = koreanUnits(raw);
-  return [...new Set(tokens(text).filter(({ n, unit }) => (n.includes('.') || n.length >= 2) && !known.has(n) && !scaled.has(n + unit)).map((t) => t.n))];
+  // 이어 쓴 금액("1조 1910억")은 한 숫자로 본다. 원문의 단위를 정확히 옮긴 것이면 그 부분은 더 따지지 않는다
+  const rest = digits(text).replace(/\d+조\s?\d+억(?:\s?\d+만)?|\d+억\s?\d+만/g, (m) => (scaled.has(m.replace(/\s/g, '')) ? ' ' : m));
+  return [...new Set(tokens(rest).filter(({ n, unit }) => (n.includes('.') || n.length >= 2) && !known.has(n) && !scaled.has(n + unit)).map((t) => t.n))];
 }
 
 /** 원문에 없는 뜻풀이나 해석에 붙이는 표시 */

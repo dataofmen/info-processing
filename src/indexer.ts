@@ -42,10 +42,28 @@ const EMBED_BATCH_MS = 120_000;
 const strOrNull = (v: unknown) => (v == null || typeof v === 'object' ? null : String(v));
 const typeOf = (rel: string, data: any) => strOrNull(data.type) || (rel.startsWith('raw/') ? 'raw' : rel.startsWith('topics/') ? 'topic' : 'note');
 
+/** 만들다 만 색인 파일(<색인>.building-<PID>-<난수>와 SQLite 부속 파일)을 지운다. 강제 종료된 프로세스는 스스로 치우지 못한다 */
+function dropBuilds(match: (pid: number) => boolean) {
+  const dir = path.dirname(config.indexDb);
+  const prefix = `${path.basename(config.indexDb)}.building-`;
+  for (const f of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+    const pid = f.startsWith(prefix) ? Number(f.slice(prefix.length).match(/^(\d+)-/)?.[1]) : NaN;
+    if (pid > 0 && match(pid)) fs.rmSync(path.join(dir, f), { force: true });
+  }
+}
+const isGone = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e: any) {
+    return e.code === 'ESRCH';
+  }
+};
+
 export async function buildIndex(opts: { embeddings?: boolean } = {}) {
   ensureDir(path.dirname(config.indexDb));
   const tmp = `${config.indexDb}.building-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
-  fs.rmSync(tmp, { force: true });
+  dropBuilds(isGone);
   const db = new DatabaseSync(tmp);
   let closed = false;
   let renamed = false;
@@ -53,7 +71,7 @@ export async function buildIndex(opts: { embeddings?: boolean } = {}) {
     db.exec(SCHEMA);
     const files = walk(config.knowledgeDir).filter((f) => !path.relative(config.knowledgeDir, f).startsWith('ops/'));
     const names = new Map<string, string>();
-    for (const f of files) names.set(path.basename(f, '.md'), path.relative(config.knowledgeDir, f));
+    for (const f of files) names.set(path.basename(f, '.md').normalize('NFC'), path.relative(config.knowledgeDir, f));
 
     const insDoc = db.prepare('INSERT INTO docs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)');
     const insLink = db.prepare('INSERT INTO links VALUES (?,?,?)');
@@ -62,9 +80,12 @@ export async function buildIndex(opts: { embeddings?: boolean } = {}) {
     db.exec('BEGIN');
     for (const f of files) {
       const rel = path.relative(config.knowledgeDir, f);
-      const { data, body } = readDoc(f);
+      // 검색어는 NFC로 맞춰 찾는다. 자모로 풀린 글(macOS·일부 PDF)도 찾히게 색인할 글을 같은 꼴로 바꾼다(경로와 파일은 그대로)
+      const doc = readDoc(f);
+      const { data } = doc;
+      const body = doc.body.normalize('NFC');
       const type = typeOf(rel, data);
-      const title = String(data.title || body.match(/^#\s+(.+)$/m)?.[1] || path.basename(f, '.md'));
+      const title = String(data.title || body.match(/^#\s+(.+)$/m)?.[1] || path.basename(f, '.md')).normalize('NFC');
       const summary =
         type === 'source' ? (body.match(/## 요약\n([\s\S]*?)(?=\n## |$)/)?.[1] || '').trim() : type === 'topic' ? String(data.description || '') : type === 'explainer' ? sectionText(body, EXPLAIN_SECTIONS.summary).trim() : '';
       const tags = Array.isArray(data.tags) ? data.tags.map(String) : typeof data.tags === 'string' && data.tags.trim() ? [data.tags.trim()] : [];
@@ -86,7 +107,7 @@ export async function buildIndex(opts: { embeddings?: boolean } = {}) {
       insFts.run(rel, title, body);
       for (const m of body.matchAll(LINK_RE)) {
         const dst = m[1].trim();
-        insLink.run(rel, dst, names.get(dst) || null);
+        insLink.run(rel, dst, names.get(dst.normalize('NFC')) || null);
       }
       if (type !== 'raw') forEmbed.push({ path: rel, text: `${title}\n${summary || body}`.slice(0, 2000) });
     }
@@ -141,7 +162,7 @@ export async function buildIndex(opts: { embeddings?: boolean } = {}) {
         db.close();
       } catch {}
     }
-    if (!renamed) fs.rmSync(tmp, { force: true });
+    if (!renamed) for (const end of ['', '-journal', '-wal', '-shm']) fs.rmSync(`${tmp}${end}`, { force: true });
   }
 }
 
@@ -167,6 +188,7 @@ export function buildIndexIsolated(opts: { timeoutMs?: number; worker?: string }
     });
     child.on('close', (code) => {
       clearTimeout(timer);
+      if (code !== 0 && child.pid) dropBuilds((pid) => pid === child.pid);
       if (code !== 0) return reject(new Error(`색인 프로세스가 실패했습니다(종료 코드 ${code}). 바로 위 로그에 이유가 있습니다`));
       try {
         resolve(JSON.parse(out));

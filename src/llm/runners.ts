@@ -160,14 +160,22 @@ const outages = new Map<string, { n: number; at: number; answers: number }>();
 let answers = 0;
 
 /**
+ * 같은 글의 같은 요청인지 알아보는 열쇠. 프롬프트 앞부분에는 실행마다 달라지는 글(관심사, 노트 목록)이 있어
+ * 글의 제목부터 끝까지로 본다(끝부분만 보면 꼬리말이 같은 다른 글과 섞인다). 글 하나를 다루는 요청이 아니면 끝부분으로 본다
+ */
+function requestKey(order: string[], prompt: string): string {
+  const at = prompt.search(/\n(?:(?:문서 )?제목|## 원문): /);
+  return hash(`${order.join(',')}\n${at < 0 ? prompt.slice(-2000) : prompt.slice(at)}`, 16);
+}
+
+/**
  * 모든 프로바이더에 연결하지 못했을 때 던질 오류를 고른다. 보통은 OutageError(대기)다.
  * 비용이 든 실패(시간 초과이거나, 그 사이 다른 요청에는 모델이 답함)가 같은 글에서 1시간 넘는 간격으로 OUTAGE_LIMIT번
  * 이어지면 그 글의 문제로 보고 보통 오류(실패)를 던진다. 로그인 만료처럼 바로 끝나는 실패만 이어지면 계속 기다린다.
  */
 function outage(order: string[], prompt: string, timedOut: boolean, lastErr: Error | null): Error {
   const why = String(lastErr?.message || '').slice(0, 200);
-  // 프롬프트 앞부분에는 실행마다 달라지는 글(노트 목록 등)이 있다. 원문이 오는 끝부분으로 같은 글인지 본다
-  const key = hash(`${order.join(',')}\n${prompt.slice(-2000)}`, 16);
+  const key = requestKey(order, prompt);
   const was = outages.get(key);
   const costly = timedOut || was?.answers !== answers;
   if (!was) outages.set(key, { n: 1, at: Date.now(), answers });
@@ -196,7 +204,9 @@ export async function ask<T>(order: string[], prompt: string, validate: (v: any)
         const out = await fn(attempt ? `${prompt}\n\n(직전 출력이 형식 오류였습니다: ${lastErr?.message}. 스키마를 정확히 지키세요.)` : prompt, opts?.minTimeoutMs);
         answered = true;
         answers++;
-        return { value: validate(parseJson(out)), provider: name };
+        const value = validate(parseJson(out));
+        outages.delete(requestKey(order, prompt)); // 답을 받았으니 앞선 연결 문제는 잊는다
+        return { value, provider: name };
       } catch (e: any) {
         lastErr = e;
         if (e instanceof LimitError) {
