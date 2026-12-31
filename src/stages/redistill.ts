@@ -9,8 +9,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config, kpath } from '../config.ts';
-import { LimitError } from '../llm/runners.ts';
-import { gitCommit, gitRevert, log, now, readDoc, readJson, stringifyDoc, walk, writeFile, writeJson } from '../util.ts';
+import { LimitError, pauseReason } from '../llm/runners.ts';
+import { gitCommit, gitRevert, log, now, readDoc, readStateFile, keepCorrupt, stringifyDoc, walk, writeFile, writeJson } from '../util.ts';
 import { LINK_RE, RELATION_TYPES, relationTarget, verifyAll } from '../verify.ts';
 import { DISTILL_VERSION } from '../distill.ts';
 import { dropCandidatesFor } from '../relations.ts';
@@ -48,11 +48,17 @@ type State = {
   runs?: Run[];
 };
 export const redistillStatePath = () => path.join(config.stateDir, 'redistill.json');
-const readState = (): State => ({ failed: {}, ...readJson<Partial<State>>(redistillStatePath(), {}) });
+/** 상태 파일이 깨져 읽을 수 없으면 멈춘 것으로 본다. 기본값으로 읽으면 스스로 멈춘 상태가 말없이 풀린다 */
+const readState = (): State => {
+  const { value, corrupt } = readStateFile<State>(redistillStatePath());
+  if (corrupt) return { failed: {}, halted: { reason: `상태 파일(${redistillStatePath()})이 깨져 멈춤 여부를 알 수 없음`, at: now() } };
+  return { ...value, failed: value.failed ?? {} };
+};
 /** 상태를 쓰기 직전에 다시 읽어 고친다. 배치가 도는 사이 `retry`가 비운 실패 기록을 옛 값으로 덮어쓰지 않는다 */
 function updateState(change: (s: State) => void) {
   const s = readState();
   change(s);
+  keepCorrupt(redistillStatePath());
   writeJson(redistillStatePath(), s);
 }
 
@@ -278,7 +284,7 @@ export async function runRedistill(opts: { limit?: number; ids?: string[]; minut
       log(`redistill ${id}: 노트 ${r.removed} → ${r.added} (${r.provider})${r.dropped ? ` · 근거 없는 주장 ${r.dropped}건 버림` : ''}${r.lint ? ` · 형식 주의 ${r.lint}건` : ''}`);
     } catch (e: any) {
       if (e instanceof LimitError) {
-        log('redistill: 모든 프로바이더 한도 — 다음 실행으로 미룸');
+        log(`redistill: ${pauseReason(e)} — 다음 실행으로 미룸`);
         break;
       }
       updateState((s) => (s.failed[id] = { error: String(e.message).slice(0, 300), at: now() }));

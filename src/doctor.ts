@@ -8,8 +8,9 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { config } from './config.ts';
 import * as Q from './queue.ts';
-import { lockHeld, repoInfo } from './util.ts';
+import { GIT_LOCK_STALE_MS, LOCK_LONG_MS, gitLockAge, lockInfo, repoInfo } from './util.ts';
 import { latestBackup } from './backup.ts';
+import { BACKUP_OLD_MS, DISK_LOW_BYTES, LONG_LOCK_FIX, UNREADABLE_FIX, ago, diskFree, gib, holdCounts, holdLine, missingRaw, unreadableQueueFiles } from './ops.ts';
 import { checkExposure } from './exposure.ts';
 import { checkTelegram } from './notify.ts';
 import { redistillStatus, redistillTargets } from './stages/redistill.ts';
@@ -58,6 +59,16 @@ function repos(): Check[] {
       out.push({ level: 'fail', name: `${name} 저장소`, detail: `${dir} 없음`, fix: 'npm run cli -- restore <백업> 또는 git clone <원격> 후 npm run cli -- init' });
       continue;
     }
+    const locked = gitLockAge(dir);
+    if (locked !== null) {
+      const stale = locked >= GIT_LOCK_STALE_MS;
+      out.push({
+        level: stale ? 'fail' : 'warn',
+        name: `${name} git 잠금`,
+        detail: stale ? `${Math.floor(locked / 60_000)}분 전 생긴 잠금 파일이 남아 있어 노트를 저장하지 못한다` : '다른 git 작업이 쓰는 중(방금 생김)',
+        fix: stale ? `다음 실행에서 자동으로 지운다. 계속 남으면 실행 중인 git이 없는지 확인한 뒤 rm ${path.join(dir, '.git', 'index.lock')}` : '잠시 뒤 다시 확인',
+      });
+    }
     if (!r.head) {
       out.push({ level: 'ok', name: `${name} 저장소`, detail: '빈 저장소(아직 커밋 없음)' });
       continue;
@@ -74,15 +85,38 @@ function repos(): Check[] {
 
 function state(): Check[] {
   const out: Check[] = [];
-  const lock = path.join(config.stateDir, 'pipeline.lock');
-  if (fs.existsSync(lock)) {
-    const pid = Number(fs.readFileSync(lock, 'utf8'));
-    out.push(lockHeld(lock, pid) ? { level: 'ok', name: '잠금', detail: `실행 중 (pid ${pid})` } : { level: 'warn', name: '잠금', detail: `남은 잠금 (pid ${pid})`, fix: '다음 실행에서 자동 정리' });
+  const disk = diskFree();
+  if (disk) {
+    const low = disk.bytes < DISK_LOW_BYTES;
+    out.push({ level: low ? (disk.bytes < DISK_LOW_BYTES / 5 ? 'fail' : 'warn') : 'ok', name: '디스크 여유', detail: gib(disk.bytes), fix: low ? '가득 차면 수집·노트 작성·백업이 모두 멈춘다. 쓰지 않는 파일을 지워 5GB 넘게 비운다' : undefined });
+  }
+  const lock = lockInfo();
+  if (lock) {
+    const long = lock.ageMs > LOCK_LONG_MS;
+    out.push(
+      !lock.held
+        ? { level: 'warn', name: '잠금', detail: `남은 잠금 (pid ${lock.pid})`, fix: '다음 실행에서 자동 정리' }
+        : { level: long ? 'warn' : 'ok', name: '잠금', detail: `${long ? '한 작업이 끝나지 않음' : '실행 중'} (pid ${lock.pid}, ${ago(lock.ageMs)}째)`, fix: long ? LONG_LOCK_FIX(lock.pid) : undefined },
+    );
   } else out.push({ level: 'ok', name: '잠금', detail: '없음(대기 중)' });
   const c = Q.counts();
   const total = Object.values(c).reduce((a, b) => a + b, 0);
   out.push({ level: 'ok', name: '대기열', detail: total ? Object.entries(c).map(([k, v]) => `${k} ${v}`).join(' · ') : '비어 있음' });
+  const bad = unreadableQueueFiles();
+  if (bad.length) out.push({ level: 'fail', name: '깨진 대기열 파일', detail: `${bad.length}개를 읽을 수 없어 처리하지 못한다: ${bad.slice(0, 5).join(', ')}${bad.length > 5 ? ' 등' : ''}`, fix: UNREADABLE_FIX });
+  const lost = missingRaw();
+  if (lost.length) out.push({ level: 'fail', name: '원문 파일', detail: `저장했다고 적힌 원문 ${lost.length}건이 지식 저장소에 없음: ${lost.slice(0, 5).map((i) => i.id).join(', ')}${lost.length > 5 ? ' 등' : ''}`, fix: '백업에서 지식 저장소를 복원하거나, 글 주소를 다시 보내 새로 수집한다' });
   if (c.failed) out.push({ level: 'warn', name: '실패 항목', detail: `${c.failed}건`, fix: 'npm run cli -- retry' });
+  const waiting = Q.all().filter((i) => i.status === 'waiting');
+  if (waiting.length) {
+    const hold = holdCounts(waiting);
+    out.push({
+      level: 'warn',
+      name: '보류 항목',
+      detail: holdLine(hold),
+      fix: ['다음 정기 실행에서 자동으로 이어진다', hold.outage && '계속되면 터미널에서 claude와 agy를 한 번씩 실행해 로그인 확인', hold.login && 'npm run login'].filter(Boolean).join('. '),
+    });
+  }
   const pendingProcess = (c.captured || 0) + (c.triaged || 0);
   if (pendingProcess >= 10) out.push({ level: 'warn', name: '처리 대기', detail: `${pendingProcess}건`, fix: 'npm run cli -- process (serve 로그의 capture/assets/process 오류 확인)' });
   if ((c.reduced || 0) >= 10) out.push({ level: 'warn', name: '주제 반영 대기', detail: `${c.reduced}건`, fix: 'npm run cli -- reflect (serve 로그의 reflect 오류 확인)' });
@@ -94,7 +128,7 @@ function state(): Check[] {
     out.push(
       !b
         ? { level: 'warn', name: '자동 백업', detail: `없음 (${config.backupDir})`, fix: '서비스(serve)가 매일 05:00에 만든다. 지금 만들려면 npm run cli -- backup' }
-        : days > 2
+        : days * 86400000 > BACKUP_OLD_MS
           ? { level: 'warn', name: '자동 백업', detail: `마지막 ${Math.floor(days)}일 전`, fix: 'serve 로그의 backup 오류 확인' }
           : { level: 'ok', name: '자동 백업', detail: `${b.at.toLocaleString('sv')} · ${config.backupDir}` },
     );

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { config } from './config.ts';
 import { embed } from './llm/runners.ts';
@@ -34,6 +35,9 @@ function openCache() {
   db.exec('CREATE TABLE IF NOT EXISTS emb(h TEXT PRIMARY KEY, model TEXT, v BLOB)');
   return db;
 }
+
+/** 임베딩 묶음 하나(32개)를 기다리는 시간. Ollama가 연결만 받고 답하지 않으면 이만큼만 기다리고 전문 검색만으로 색인한다 */
+const EMBED_BATCH_MS = 120_000;
 
 const strOrNull = (v: unknown) => (v == null || typeof v === 'object' ? null : String(v));
 const typeOf = (rel: string, data: any) => strOrNull(data.type) || (rel.startsWith('raw/') ? 'raw' : rel.startsWith('topics/') ? 'topic' : 'note');
@@ -106,7 +110,7 @@ export async function buildIndex(opts: { embeddings?: boolean } = {}) {
         }
         for (let i = 0; i < missing.length; i += 32) {
           const batch = missing.slice(i, i + 32);
-          const vecs = await embed(batch.map((b) => b.text));
+          const vecs = await embed(batch.map((b) => b.text), EMBED_BATCH_MS);
           if (!vecs) {
             if (i === 0) log('임베딩 사용 불가(서버 또는 모델 없음) → 의미 검색 없이 색인(전문 검색만)');
             break;
@@ -139,4 +143,36 @@ export async function buildIndex(opts: { embeddings?: boolean } = {}) {
     }
     if (!renamed) fs.rmSync(tmp, { force: true });
   }
+}
+
+export type IndexResult = Awaited<ReturnType<typeof buildIndex>>;
+
+/**
+ * 상주 프로세스(serve)용: 색인을 따로 띄운 프로세스에서 만든다. 문서 3,000개에서 4~5초 걸리는 동기 작업이라
+ * serve 안에서 돌리면 그동안 웹·MCP가 멈춘다. 다 만든 뒤 파일 이름을 바꾸므로 읽는 쪽은 이전 색인으로 계속 답한다.
+ */
+export function buildIndexIsolated(opts: { timeoutMs?: number; worker?: string } = {}): Promise<IndexResult> {
+  const timeoutMs = opts.timeoutMs ?? 10 * 60_000;
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [opts.worker || path.join(import.meta.dirname, 'index-worker.ts')], { env: process.env, stdio: ['ignore', 'pipe', 'inherit'] });
+    let out = '';
+    child.stdout.on('data', (d) => (out += d));
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`색인이 ${Math.round(timeoutMs / 60_000)}분 안에 끝나지 않아 중단했습니다`));
+    }, timeoutMs);
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code !== 0) return reject(new Error(`색인 프로세스가 실패했습니다(종료 코드 ${code}). 바로 위 로그에 이유가 있습니다`));
+      try {
+        resolve(JSON.parse(out));
+      } catch {
+        reject(new Error('색인 결과를 읽지 못했습니다'));
+      }
+    });
+  });
 }

@@ -7,7 +7,7 @@
  */
 import fs from 'node:fs';
 import { config, kpath } from './config.ts';
-import { LimitError, UnavailableError, ask, providerId } from './llm/runners.ts';
+import { LimitError, UnavailableError, ask, pauseReason, providerId } from './llm/runners.ts';
 import { log, readDoc } from './util.ts';
 import { evidenceInRaw, forLlm } from './distill.ts';
 
@@ -164,7 +164,7 @@ export async function auditBatch(ids: string[], n = config.limits.auditPerRun): 
       const a = await auditSource(id);
       if (a) done.push(a);
     } catch (e: any) {
-      why = e instanceof LimitError ? '검수 모델 사용량 제한' : `검수 실패: ${String(e.message).slice(0, 120)}`;
+      why = e instanceof LimitError ? `검수 모델 ${pauseReason(e)}` : `검수 실패: ${String(e.message).slice(0, 120)}`;
       log(`audit ${id}: ${why}`);
       if (e instanceof LimitError) break;
     }

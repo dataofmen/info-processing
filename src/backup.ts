@@ -7,11 +7,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { config } from './config.ts';
 import { candidateDir } from './conversation-knowledge.ts';
 import { relationDir } from './relations.ts';
-import { ensureDir, readJson, repoInfo, writeJson, type RepoInfo } from './util.ts';
+import { ensureDir, gitFailureReason, readJson, repoInfo, writeJson, type RepoInfo } from './util.ts';
 
 const FORMAT = 1;
 
@@ -40,6 +40,19 @@ const repoDirs = (): Record<string, string> => ({ knowledge: config.knowledgeDir
 
 const run = (cmd: string, args: string[], cwd?: string) => execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 
+/** gzip 전체를 풀어 검사값을 대조한다. macOS의 tar는 검사값이 틀려도 성공으로 끝난다 */
+function checkGzip(file: string) {
+  try {
+    run('gzip', ['-t', file]);
+  } catch (e: any) {
+    throw new Error(`백업 파일이 손상되었습니다: ${path.basename(file)} (${gitFailureReason(e)})`);
+  }
+}
+
+/** 원격에 접속해야 할 때 계정을 물으며 멈추지 않게 한다 */
+const clone = (from: string, to: string, bare = false) =>
+  execFileSync('git', ['clone', '-q', ...(bare ? ['--bare'] : []), from, to], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+
 const isEmptyDir = (p: string) => !fs.existsSync(p) || fs.readdirSync(p).filter((f) => f !== '.DS_Store').length === 0;
 
 export function backup(opts: { out?: string; withAssets?: boolean } = {}) {
@@ -61,7 +74,18 @@ export function backup(opts: { out?: string; withAssets?: boolean } = {}) {
       const bundled = !!(want && info.git && info.head);
       if (bundled) {
         ensureDir(path.join(tmp, 'repos'));
-        run('git', ['bundle', 'create', '-q', path.join(tmp, 'repos', `${name}.bundle`), '--all'], dir);
+        const bundle = path.join(tmp, 'repos', `${name}.bundle`);
+        run('git', ['bundle', 'create', '-q', bundle, '--all'], dir);
+        // 실제로 풀리는지 확인한다. assets는 커서 묶음의 머리말과 필요한 커밋만 본다
+        const probe = path.join(tmp, 'probe.git');
+        try {
+          if (name === 'knowledge') clone(bundle, probe, true);
+          else run('git', ['bundle', 'verify', '-q', bundle], dir);
+        } catch (e: any) {
+          throw new Error(`${name} 저장소를 묶은 파일이 풀리지 않아 백업을 만들지 않았습니다: ${gitFailureReason(e)}`);
+        } finally {
+          fs.rmSync(probe, { recursive: true, force: true });
+        }
       }
       repos[name] = { ...info, bundled };
       if (info.dirty) warnings.push(`${name}: 커밋 안 된 파일 ${info.dirty}개는 백업에 들어가지 않습니다`);
@@ -74,9 +98,15 @@ export function backup(opts: { out?: string; withAssets?: boolean } = {}) {
     ensureDir(path.dirname(out));
     // 다 쓴 뒤에 이름을 바꾼다. 중간에 끊긴 파일이 온전한 백업으로 보이지 않게
     const partial = out + PARTIAL;
-    run('tar', ['-czf', partial, '-C', tmp, '.']);
-    fs.chmodSync(partial, 0o600); // 메모·대화 후보가 들어 있다
-    fs.renameSync(partial, out);
+    try {
+      run('tar', ['-czf', partial, '-C', tmp, '.']);
+      checkGzip(partial);
+      fs.chmodSync(partial, 0o600); // 메모·대화 후보가 들어 있다
+      fs.renameSync(partial, out);
+    } catch (e) {
+      fs.rmSync(partial, { force: true });
+      throw e;
+    }
     return { out, manifest, warnings };
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -102,6 +132,28 @@ export function latestBackup(dir = config.backupDir): { file: string; at: Date }
   if (!fs.existsSync(dir)) return null;
   const f = fs.readdirSync(dir).filter((x) => AUTO.test(x)).sort().pop();
   return f ? { file: path.join(dir, f), at: fs.statSync(path.join(dir, f)).mtime } : null;
+}
+
+/** 백업 파일 이름의 시각(UTC) */
+const stampOf = (f: string) => new Date(f.replace(/^info-state-(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)\..+$/, '$1-$2-$3T$4:$5:$6Z'));
+
+/**
+ * 상주 프로세스(serve)용 latestBackup. 폴더 목록을 다른 프로세스에서 읽고 제한 시간을 둔다.
+ * macOS 접근 허용 창이 떠 있으면 폴더를 읽는 것만으로도 부른 프로세스가 멈춘다. 폴더를 열지 못하면 'blocked'
+ */
+export function latestBackupSafe(dir = config.backupDir, opts: { timeoutMs?: number; ls?: string } = {}): Promise<{ file: string; at: Date } | null | 'blocked'> {
+  return new Promise((resolve) => {
+    const child = execFile(opts.ls || '/bin/ls', ['-1', dir], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' } }, (err, stdout, stderr) => {
+      clearTimeout(timer);
+      if (err) return resolve(/No such file/i.test(stderr) ? null : 'blocked');
+      const f = stdout.split('\n').filter((x) => AUTO.test(x)).sort().pop();
+      resolve(f ? { file: path.join(dir, f), at: stampOf(f) } : null);
+    });
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      resolve('blocked');
+    }, opts.timeoutMs ?? 10_000);
+  });
 }
 
 /** 일정용: 새로 하나 만들고 오래된 것을 지운다 */
@@ -152,8 +204,10 @@ export function restore(file: string, opts: { force?: boolean } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'info-restore-'));
   const done: string[] = [];
   const skipped: string[] = [];
+  const cloned: { dir: string; ready: string; note: string }[] = [];
   try {
     const resolved = path.resolve(file);
+    checkGzip(resolved);
     const listing = run('tar', ['-tzf', resolved]);
     for (const rawEntry of listing.split('\n')) {
       const entry = rawEntry.replace(/\r$/, '');
@@ -170,6 +224,43 @@ export function restore(file: string, opts: { force?: boolean } = {}) {
     const entries = stateEntries();
     const conflicts = manifest.state.filter((n) => Object.hasOwn(entries, n) && n !== 'uploads' && fs.existsSync(entries[n]) && (n.endsWith('.json') || !isEmptyDir(entries[n])));
     if (conflicts.length && !opts.force) throw new Error(`이미 상태가 있습니다: ${conflicts.join(', ')}. 이 기기의 상태를 버리려면 --force`);
+
+    // 저장소를 먼저 옆 폴더에 풀어 본다. 지식 저장소를 받지 못하면 상태를 바꾸기 전에 멈춘다
+    for (const [name, dir] of Object.entries(repoDirs())) {
+      const info = manifest.repos[name];
+      const bundle = path.join(tmp, 'repos', `${name}.bundle`);
+      if (fs.existsSync(path.join(dir, '.git'))) {
+        skipped.push(`${name}: 이미 있어서 건드리지 않음 (${dir})`);
+        continue;
+      }
+      if (!isEmptyDir(dir)) {
+        skipped.push(`${name}: 폴더가 비어 있지 않아 건드리지 않음 (${dir})`);
+        continue;
+      }
+      const ready = `${dir}.restoring-${process.pid}`;
+      const failures: string[] = [];
+      const attempt = (from: string) => {
+        fs.rmSync(ready, { recursive: true, force: true });
+        ensureDir(path.dirname(ready));
+        try {
+          clone(from, ready);
+          return true;
+        } catch (e: any) {
+          fs.rmSync(ready, { recursive: true, force: true });
+          failures.push(gitFailureReason(e));
+          return false;
+        }
+      };
+      if ((info?.bundled || fs.existsSync(bundle)) && attempt(bundle)) {
+        if (info?.remote) run('git', ['remote', 'set-url', 'origin', info.remote], ready);
+        else run('git', ['remote', 'remove', 'origin'], ready);
+        cloned.push({ dir, ready, note: `${name} (백업에서${info?.remote ? `, 원격 ${info.remote}` : ''})` });
+      } else if (info?.remote && attempt(info.remote)) {
+        cloned.push({ dir, ready, note: `${name} (원격 ${info.remote}에서${failures.length ? `. 백업에 든 사본은 읽지 못함: ${failures[0]}` : ''})` });
+      } else if (!failures.length) skipped.push(`${name}: 백업에도 원격에도 없음`);
+      else if (name === 'knowledge') throw new Error(`지식 저장소를 복원할 수 없어 아무것도 바꾸지 않았습니다: ${failures.join(' / ')}. 다른 날짜의 백업으로 다시 시도하세요`);
+      else skipped.push(`${name}: 받기 실패 — ${failures.join(' / ')}`);
+    }
 
     for (const name of manifest.state) {
       if (!Object.hasOwn(entries, name)) continue;
@@ -193,35 +284,14 @@ export function restore(file: string, opts: { force?: boolean } = {}) {
       }
     }
 
-    for (const [name, dir] of Object.entries(repoDirs())) {
-      const info = manifest.repos[name];
-      const bundle = path.join(tmp, 'repos', `${name}.bundle`);
-      if (fs.existsSync(path.join(dir, '.git'))) {
-        skipped.push(`${name}: 이미 있어서 건드리지 않음 (${dir})`);
-        continue;
-      }
-      if (!isEmptyDir(dir)) {
-        skipped.push(`${name}: 폴더가 비어 있지 않아 건드리지 않음 (${dir})`);
-        continue;
-      }
-      try {
-        if (fs.existsSync(bundle)) {
-          run('git', ['clone', '-q', bundle, dir]);
-          if (info?.remote) run('git', ['remote', 'set-url', 'origin', info.remote], dir);
-          else run('git', ['remote', 'remove', 'origin'], dir);
-          done.push(`${name} (백업에서${info?.remote ? `, 원격 ${info.remote}` : ''})`);
-        } else if (info?.remote) {
-          run('git', ['clone', '-q', info.remote, dir]);
-          done.push(`${name} (원격 ${info.remote}에서)`);
-        } else {
-          skipped.push(`${name}: 백업에도 원격에도 없음`);
-        }
-      } catch (e: any) {
-        skipped.push(`${name}: 받기 실패 — ${String(e.message).split('\n')[0]}`);
-      }
+    for (const c of cloned) {
+      fs.rmSync(c.dir, { recursive: true, force: true }); // 비어 있는 폴더(.DS_Store만 있을 수 있다)
+      fs.renameSync(c.ready, c.dir);
+      done.push(c.note);
     }
-    return { manifest, done, skipped };
+    return { manifest, done, skipped, knowledge: fs.existsSync(path.join(config.knowledgeDir, '.git')) };
   } finally {
+    for (const c of cloned) fs.rmSync(c.ready, { recursive: true, force: true });
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 }

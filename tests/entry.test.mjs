@@ -38,7 +38,7 @@ Object.assign(process.env, {
   OLLAMA_URL: 'http://127.0.0.1:9',
 });
 
-const { assertPublicUrl, assertPublicHost, BlockedUrlError, ipBlocked, guardedFetch, safeLookup } = await import('../src/url-guard.ts');
+const { assertPublicUrl, assertPublicHost, BlockedUrlError, DnsError, ipBlocked, guardedFetch, safeLookup } = await import('../src/url-guard.ts');
 const { guardProxy } = await import('../src/capture/guard-proxy.ts');
 const Q = await import('../src/queue.ts');
 const { config } = await import('../src/config.ts');
@@ -96,7 +96,8 @@ test('connections are checked where they are made: guarded fetch, lookup, and th
     await assert.rejects(guardedFetch(`http://127.0.0.1:${port}/`), BlockedUrlError);
     await assert.rejects(guardedFetch(`http://localhost:${port}/`), BlockedUrlError);
     await assert.rejects(new Promise((res, rej) => safeLookup('localhost', {}, (e) => (e ? rej(e) : res()))), BlockedUrlError);
-    await assert.rejects(assertPublicHost('https://no-such-host.invalid/'), BlockedUrlError, 'DNS failure is a rejection');
+    // 이름 확인 실패도 연결하지 않지만, 네트워크가 끊겨도 나므로 '내부 주소' 거부와 구분해 재시도한다
+    await assert.rejects(assertPublicHost('https://no-such-host.invalid/'), DnsError, 'DNS failure is a retryable rejection');
 
     const proxy = new URL(await guardProxy());
     // CONNECT(HTTPS·WebSocket 터널)로 내부 주소에 붙지 못한다

@@ -8,13 +8,13 @@ import { Marked } from 'marked';
 import { config } from '../config.ts';
 import * as Q from '../queue.ts';
 import * as S from '../query.ts';
-import { ensureDir, log } from '../util.ts';
+import { ensureDir, listenFailure, log } from '../util.ts';
 import { parseCaptureText } from '../capture-input.ts';
 import { BlockedUrlError } from '../url-guard.ts';
 import { opsMetrics } from '../ops.ts';
 import * as C from '../conversation-knowledge.ts';
 import * as R from '../relations.ts';
-import { buildIndex } from '../indexer.ts';
+import { makeIndex } from '../pipeline.ts';
 import { TOOL_NAMES } from '../mcp.ts';
 import { lastExposure } from '../exposure.ts';
 import { lastNotify } from '../notify.ts';
@@ -27,12 +27,20 @@ import { CSS, GRAPH_JS } from './assets.ts';
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const enc = encodeURIComponent;
 
-const TYPE_LABEL: Record<string, string> = { topic: '주제', claim: '노트', explainer: '해설', source: '출처', raw: '원문' };
+const TYPE_LABEL: Record<string, string> = { topic: '주제', claim: '노트', explainer: '해설', source: '출처', conversation: '대화', raw: '원문' };
 const TIER_LABEL: Record<string, string> = { deep: '깊게', light: '가볍게', archive: '보관만' };
 
 const badge = (type: string) => `<span class="badge t-${esc(type)}">${esc(TYPE_LABEL[type] || type)}</span>`;
 const tierBadge = (t?: string) => (t ? `<span class="badge tier-${esc(t)}">${esc(TIER_LABEL[t] || t)}</span>` : '');
-const date = (s?: string) => (s ? esc(String(s).slice(0, 10)) : '');
+/** 시각이 든 값은 이 기기의 시간대로 바꾼다("2026-12-28 03:30:55"). 날짜만 있는 값(자정 UTC로 저장된 게시일 포함)과 읽지 못하는 값은 null */
+const local = (s?: string) => {
+  const v = String(s ?? '');
+  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d.*(Z|[+-]\d\d:?\d\d)$/.test(v) || /T00:00:00(\.0+)?Z$/.test(v)) return null;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d.toLocaleString('sv');
+};
+const date = (s?: string) => (s ? esc((local(s) ?? String(s)).slice(0, 10)) : '');
+const time = (s?: string) => (s ? esc((local(s) ?? String(s)).slice(11, 16)) : '');
 
 function layout(title: string, body: string, opts: { q?: string; active?: string } = {}) {
   const nav = [
@@ -59,7 +67,7 @@ function layout(title: string, body: string, opts: { q?: string; active?: string
 function itemRow(h: any, extra = '') {
   return `<li class="row"><a href="/n/${enc(h.name)}"><div class="rt">${badge(h.type)}${tierBadge(h.tier)} <span class="ttl">${esc(h.title)}</span></div>
 ${h.snippet || h.summary ? `<div class="rs">${esc(String(h.snippet || h.summary).replace(/^- /gm, '').slice(0, 200))}</div>` : ''}
-<div class="rm">${h.platform ? esc(h.platform) + ' · ' : ''}${date(h.created)}${extra}</div></a></li>`;
+<div class="rm">${[h.platform && esc(h.platform), date(h.created), extra].filter(Boolean).join(' · ')}</div></a></li>`;
 }
 
 const NAMED_REF: Record<string, string> = { colon: ':', tab: '\t', newline: '\n', sol: '/', period: '.', amp: '&', lpar: '(', rpar: ')', num: '#', quest: '?' };
@@ -103,6 +111,19 @@ function parsePage(v: string | undefined): number {
  */
 const md = new Marked({ async: false });
 md.use({
+  extensions: [
+    {
+      // 표준 규칙은 **"인용"**가 처럼 닫는 ** 앞이 문장부호이고 뒤에 글자가 붙으면 굵게로 보지 않는다. 조사가 바로 붙는 한글 앞에서만 인정한다
+      name: 'strong',
+      level: 'inline',
+      start: (src) => src.indexOf('**'),
+      tokenizer(src) {
+        const m = src.match(/^\*\*(?![\s*])((?:(?!\*\*)[^\n])*[^\s\p{L}\p{N}*])\*\*(?=[가-힣])/u);
+        if (!m || (m[1].match(/`/g)?.length ?? 0) % 2) return undefined;
+        return { type: 'strong', raw: m[0], text: m[1], tokens: this.lexer.inlineTokens(m[1]) };
+      },
+    },
+  ],
   renderer: {
     html: (t) => esc(t.text),
     link(t) {
@@ -133,13 +154,13 @@ function renderMarkdown(body: string) {
 
 export const app = new Hono();
 
-app.use('*', async (c, next) => {
-  try {
-    await next();
-  } catch (e: any) {
-    if (c.req.path.startsWith('/api/')) return c.json({ ok: false, error: e.message }, 500, { 'cache-control': 'no-store' });
-    return c.html(layout('오류', `<div class="empty"><h2>문제가 생겼습니다</h2><p>${esc(e.message)}</p></div>`), 500);
-  }
+// Hono는 처리 중에 난 예외를 미들웨어로 던지지 않고 onError로 넘긴다
+app.onError((e: any, c) => {
+  if (typeof e.getResponse === 'function') return e.getResponse();
+  const message = e.code === 'ERR_SQLITE_ERROR' ? `색인 파일을 읽지 못했습니다. npm run cli -- index 로 다시 만드세요. (${e.message})` : e.message;
+  log(`웹 요청 처리 실패 ${c.req.method} ${c.req.path}: ${message}`);
+  if (c.req.path.startsWith('/api/')) return c.json({ ok: false, error: message }, 500, { 'cache-control': 'no-store' });
+  return c.html(layout('오류', `<div class="empty"><h2>문제가 생겼습니다</h2><p>${esc(message)}</p></div>`), 500);
 });
 
 /**
@@ -230,7 +251,7 @@ ${topics.length ? `<ul class="list">${topics.map((t: any) => `<li class="row"><a
 <section><h2>최근 수집 <a class="more" href="/sources">전체</a></h2>
 <ul class="list">${recent.map((r: any) => itemRow(r)).join('') || '<p class="muted">아직 없습니다.</p>'}</ul>
 </section></div>
-<p class="foot muted">색인 ${date(st.built)} ${esc(String(st.built || '').slice(11, 16))} · 대기열 ${Object.entries(q).map(([k, v]) => `${Q.statusLabel(k)} ${v}`).join(' · ') || '비어 있음'}</p>`;
+<p class="foot muted">색인 ${date(st.built)} ${time(st.built)} · 대기열 ${Object.entries(q).map(([k, v]) => `${Q.statusLabel(k)} ${v}`).join(' · ') || '비어 있음'}</p>`;
   return c.html(layout('홈', body, { active: '/' }));
 });
 
@@ -238,7 +259,7 @@ const done = (c: any, msg: string, sub: string, status = 200) =>
   c.html(layout('수집', `<div class="empty"><h2>${esc(msg)}</h2><p class="muted">${esc(sub)}</p><p><a href="/">← 홈</a> · <a href="/ops">운영 화면</a></p></div>`), status);
 
 const resultMessage = (r: Q.EnqueueResult) =>
-  r.duplicate ? (r.promoted ? '이미 있음 → 깊게로 올렸습니다' : `이미 저장됨 (${Q.statusLabel(r.item.status)})`) : '대기열에 넣었습니다. 파이프라인이 곧 처리합니다.';
+  r.duplicate ? (r.promoted ? '이미 있음 → 깊게로 올렸습니다' : `이미 저장됨 (${Q.statusLabel(r.item.status)})`) : r.requeued ? '다시 수집합니다. 파이프라인이 곧 처리합니다.' : '대기열에 넣었습니다. 파이프라인이 곧 처리합니다.';
 
 const captureFormLimit = bodyLimit({
   maxSize: 64 * 1024,
@@ -252,7 +273,7 @@ app.post('/capture', captureFormLimit, async (c) => {
   const memo = typeof f.memo === 'string' ? f.memo.trim() || undefined : undefined;
   try {
     const r = Q.enqueue({ url, memo, forceDeep: !!f.deep, origin: 'web' });
-    return done(c, resultMessage(r), r.item.url);
+    return done(c, resultMessage(r), [Q.memoNote(r), r.item.url].filter(Boolean).join(' · '));
   } catch (e: any) {
     if (e instanceof BlockedUrlError) return done(c, '수집할 수 없는 주소입니다', e.message, 400);
     throw e;
@@ -298,38 +319,40 @@ app.post('/api/capture', captureApiLimit, async (c) => {
   const rawUrl = typeof (body as any).url === 'string' ? (body as any).url.trim() : '';
   const rawText = typeof (body as any).text === 'string' ? (body as any).text.trim() : '';
   const bodyMemo = typeof (body as any).memo === 'string' ? (body as any).memo.trim() : '';
-  let targetUrl = '';
+  let urls: string[] = [];
   let memo = bodyMemo || undefined;
   let forceDeep = parseBool((body as any).deep);
   if (rawUrl) {
     if (/\s/.test(rawUrl)) {
       const parsed = parseCaptureText(rawUrl);
-      targetUrl = parsed.urls[0] || rawUrl;
+      urls = parsed.urls.length ? parsed.urls : [rawUrl];
       if (!memo && parsed.memo) memo = parsed.memo;
       if (parsed.deep) forceDeep = true;
     } else {
-      targetUrl = rawUrl;
+      urls = [rawUrl];
     }
   } else if (rawText) {
     const parsed = parseCaptureText(rawText);
-    targetUrl = parsed.urls[0] || '';
+    urls = parsed.urls;
     if (!memo && parsed.memo) memo = parsed.memo;
     if (parsed.deep) forceDeep = true;
   }
-  if (!targetUrl) return c.json({ ok: false, error: 'url이 필요합니다' }, 400, { 'cache-control': 'no-store' });
-  try {
-    const r = Q.enqueue({ url: targetUrl, memo, forceDeep, origin: 'web' });
-    return c.json(
-      { ok: true, id: r.item.id, url: r.item.url, status: r.item.status, duplicate: r.duplicate, promoted: !!r.promoted, message: resultMessage(r) },
-      200,
-      { 'cache-control': 'no-store' },
-    );
-  } catch (e: any) {
-    if (e instanceof BlockedUrlError) {
-      return c.json({ ok: false, error: e.message }, 400, { 'cache-control': 'no-store' });
+  if (!urls.length) return c.json({ ok: false, error: 'url이 필요합니다' }, 400, { 'cache-control': 'no-store' });
+  const items = urls.map((url) => {
+    try {
+      const r = Q.enqueue({ url, memo, forceDeep, origin: 'web' });
+      const message = [resultMessage(r), Q.memoNote(r)].filter(Boolean).join('. ');
+      return { ok: true as const, id: r.item.id, url: r.item.url, status: r.item.status, duplicate: r.duplicate, promoted: !!r.promoted, message };
+    } catch (e: any) {
+      if (e instanceof BlockedUrlError) return { ok: false as const, url, error: e.message };
+      throw e;
     }
-    throw e;
-  }
+  });
+  // 하나만 읽는 단축어를 위해 처음 저장된 글을 맨 위에 그대로 두고, 여러 개면 message에 모두 적는다
+  const first = items.find((i) => i.ok);
+  if (!first) return c.json({ ok: false, error: items.map((i) => (i.ok ? '' : i.error)).join('\n'), items }, 400, { 'cache-control': 'no-store' });
+  const message = items.length > 1 ? items.map((i) => `${i.url}: ${i.ok ? i.message : i.error}`).join('\n') : first.message;
+  return c.json({ ...first, message, items }, 200, { 'cache-control': 'no-store' });
 });
 
 /** 파일 수집: PDF, Web Clipper로 "파일로 저장"한 .md, .html */
@@ -356,15 +379,28 @@ app.post('/promote/:id', (c) => {
 });
 
 app.get('/search', async (c) => {
+  const tag = (c.req.query('tag') || '').trim();
+  if (tag) return tagPage(c, tag);
   const q = (c.req.query('q') || '').trim();
   const type = c.req.query('type') || '';
   if (!q) return c.redirect('/');
-  const hits = await S.search(q, { types: type ? [type] : undefined, limit: 40 });
-  const tabs = ['', 'topic', 'claim', 'explainer', 'source', 'raw'].map((t) => `<a class="${t === type ? 'on' : ''}" href="/search?q=${enc(q)}&type=${t}">${t ? TYPE_LABEL[t] : '전체'}</a>`).join('');
+  const { hits, notice } = await S.searchWithNotice(q, { types: type ? [type] : undefined, limit: 40 });
+  const weak = hits.length > 0 && hits.every((h) => h.relevance === '낮음');
+  const tabs = ['', 'topic', 'claim', 'explainer', 'source', 'conversation', 'raw'].map((t) => `<a class="${t === type ? 'on' : ''}" href="/search?q=${enc(q)}&type=${t}">${t ? TYPE_LABEL[t] : '전체'}</a>`).join('');
   const body = `<h1 class="h">"${esc(q)}" 검색 결과 <small>${hits.length}건</small></h1><div class="tabs">${tabs}</div>
-<ul class="list">${hits.map((h) => itemRow(h)).join('') || '<p class="muted">결과가 없습니다. 두 글자 이하 단어는 정확히 일치하는 것만 찾습니다.</p>'}</ul>`;
+${notice ? `<p class="warn">${esc(notice)}</p>` : ''}${weak ? '<p class="warn">물어보신 내용과 맞는 글이 저장소에 없는 것 같습니다. 아래는 그나마 가까운 글입니다.</p>' : ''}
+<ul class="list">${hits.map((h) => itemRow(h, `관련도 ${h.relevance}`)).join('') || '<p class="muted">결과가 없습니다. 낱말을 줄이거나 다른 말로 바꿔 찾아보세요.</p>'}</ul>`;
   return c.html(layout(`검색: ${q}`, body, { q }));
 });
+
+function tagPage(c: any, tag: string) {
+  const page = parsePage(c.req.query('p'));
+  const { total, rows } = S.tagged(tag, 50, page * 50);
+  const link = (p: number, label: string) => `<a href="?tag=${enc(tag)}&p=${p}">${label}</a>`;
+  const body = `<h1 class="h">#${esc(tag)} <small>이 태그가 붙은 글 ${total}건</small></h1><ul class="list">${rows.map((r: any) => itemRow(r)).join('') || '<p class="muted">이 태그가 붙은 글이 없습니다.</p>'}</ul>
+<div class="pager">${page ? link(page - 1, '← 이전') : ''}${(page + 1) * 50 < total ? link(page + 1, '다음 →') : ''}</div>`;
+  return c.html(layout(`#${tag}`, body));
+}
 
 function listPage(c: any, title: string, active: string, types: string[], intro = '') {
   const page = parsePage(c.req.query('p'));
@@ -440,7 +476,7 @@ app.get('/n/:name', (c) => {
   ]
     .filter(Boolean)
     .join(' · ');
-  const tags = (Array.isArray(d.tags) ? d.tags : []).map((t: string) => `<a class="tag" href="/search?q=${enc(t)}">#${esc(t)}</a>`).join('');
+  const tags = (Array.isArray(d.tags) ? d.tags : []).map((t: string) => `<a class="tag" href="/search?tag=${enc(t)}">#${esc(t)}</a>`).join('');
   const promote = qItem && qItem.tier !== 'deep' ? `<form method="post" action="/promote/${enc(qItem.id)}" class="inline"><button class="ghost">깊게로 올리기</button></form>` : '';
   const pdfHref = safeAssetHref(fm.pdf);
   const pdf = pdfHref ? `<p><a href="${pdfHref}" target="_blank" rel="noopener noreferrer">PDF 원본 열기</a></p>` : '';
@@ -524,7 +560,7 @@ app.get('/ops/candidates', (c) => {
         ? `<div class="cand-actions"><form method="post" action="/ops/candidates/${enc(x.id)}" onsubmit="return confirm('승인하면 knowledge의 notes/conversations/에 노트로 저장됩니다. 승인할까요?')"><input type="hidden" name="decision" value="approve"><button>승인</button></form><form method="post" action="/ops/candidates/${enc(x.id)}"><input type="hidden" name="decision" value="reject"><button class="ghost">거절</button></form></div>`
         : `<div class="rm">${esc(CAND_STATUS[x.status])} ${date(x.reviewed_at)}${x.note_path ? ` · ${esc(x.note_path)}` : ''}</div>`;
       return `<li class="row cand"><div class="rt"><span class="badge">${esc(KIND_LABEL[x.kind] || x.kind)}</span> <span class="ttl">${esc(x.title)}</span></div>
-<div class="rm">프로젝트 ${esc(x.project)} · 제안 ${date(x.created_at)} ${esc(x.created_at.slice(11, 16))}${x.conversation_ref ? ` · 대화 ${esc(x.conversation_ref.slice(0, 120))}` : ''}</div>
+<div class="rm">프로젝트 ${esc(x.project)} · 제안 ${date(x.created_at)} ${time(x.created_at)}${x.conversation_ref ? ` · 대화 ${esc(x.conversation_ref.slice(0, 120))}` : ''}</div>
 <div class="cand-body">${esc(x.content)}</div>
 ${evidence.length ? `<ul class="cand-evidence">${evidence.join('')}</ul>` : '<p class="muted">근거 없음(대화 중 판단·경험)</p>'}
 ${actions}</li>`;
@@ -611,7 +647,7 @@ app.post('/ops/relations/:id', async (c) => {
   let sub = '';
   if (decision === 'approve' && r.status === 'approved') {
     // 지금 다른 단계가 돌고 있으면 건너뛴다. 그 경우 다음 단계가 시작할 때 반영된다
-    const applied = await R.applyApprovedNow(() => buildIndex().catch((e) => log('색인 실패', e.message)));
+    const applied = await R.applyApprovedNow(() => makeIndex().catch((e) => log('색인 실패', e.message)));
     const after = R.getRelationCandidate(c.req.param('id'));
     sub = after?.applied_at ? '출발 노트에 반영하고 커밋했습니다.' : after?.apply_error ? `반영하지 못했습니다: ${after.apply_error}` : applied === undefined ? '지금 파이프라인이 다른 단계를 돌리는 중이라, 다음 단계가 시작할 때 노트에 반영됩니다.' : '다음 파이프라인 단계에서 노트에 반영됩니다.';
   }
@@ -631,7 +667,7 @@ app.get('/ops', async (c) => {
       if (!rows.length) return '';
       return `<section><h2>${Q.statusLabel(g)} <small>${counts[g]}</small></h2><ul class="list">${rows
         .map((i) => `<li class="row"><div class="rt"><span class="badge st-${g}">${Q.statusLabel(g)}</span>${tierBadge(i.tier)} <span class="ttl">${esc(i.title || i.url)}</span></div>
-<div class="rm">${esc(i.platform)} · ${esc(i.origin)} · ${date(i.created_at)} ${esc(i.created_at.slice(11, 16))}${i.error ? ` · <span class="warn">${esc(i.error.slice(0, 160))}</span>` : ''}</div>
+<div class="rm">${esc(i.platform)} · ${esc(i.origin)} · ${date(i.created_at)} ${time(i.created_at)}${i.error ? ` · <span class="warn">${esc(i.error.slice(0, 160))}</span>` : ''}</div>
 <div class="rm">${isHttpHref(i.url) ? `<a href="${esc(i.url.trim())}" target="_blank" rel="noopener noreferrer">${esc(i.url.slice(0, 80))}</a>` : esc(i.url.slice(0, 80))}</div></li>`)
         .join('')}</ul></section>`;
     })
@@ -645,7 +681,7 @@ app.get('/ops', async (c) => {
   const pendingCandidates = C.listCandidates('pending').length;
   const pendingRelations = R.listRelationCandidates('pending').length;
   const exposure = lastExposure
-    ? lastExposure.checks.map((x) => `<span class="${x.level === 'ok' ? '' : 'warn'}">${esc(x.detail)}</span>`).join('<br>') + ` <small class="muted">(${esc(lastExposure.at.slice(11, 16))} UTC 확인)</small>`
+    ? lastExposure.checks.map((x) => `<span class="${x.level === 'ok' ? '' : 'warn'}">${esc(x.detail)}</span>`).join('<br>') + ` <small class="muted">(${time(lastExposure.at)} 확인)</small>`
     : '<span class="muted">서비스 시작 1분 뒤부터 30분마다 확인</span>';
   const tokenDays = Math.floor((Date.now() - Date.parse(config.mcpTokenSetAt)) / 86400000);
   const tokenAge = Number.isNaN(tokenDays) ? '생성일 기록 없음' : `${tokenDays}일 전 생성`;
@@ -657,7 +693,7 @@ app.get('/ops', async (c) => {
     : !config.telegram.inbound
       ? esc('꺼짐 (TELEGRAM_INBOUND=0, 알림 전용)')
       : lastInbound
-        ? `${esc('활성')} · ${lastInbound.ok ? esc(lastInbound.detail) : `<span class="warn">${esc(lastInbound.detail)}</span>`} <small class="muted">(${esc(lastInbound.at.slice(11, 16))} UTC)</small>`
+        ? `${esc('활성')} · ${lastInbound.ok ? esc(lastInbound.detail) : `<span class="warn">${esc(lastInbound.detail)}</span>`} <small class="muted">(${time(lastInbound.at)})</small>`
         : esc('활성 (허용 채팅 1개, getUpdates 롱폴링)');
   const shortcutCurl = `curl -X POST ${webBase}/api/capture -H "Content-Type: application/json" -d '{"url":"https://example.com","memo":"","deep":false}'`;
   const bookmarklet = `javascript:(()=>{const u=location.href;window.open(${JSON.stringify(`${webBase}/quick?url=`)}+encodeURIComponent(u),'_blank','noopener');})();`;
@@ -672,25 +708,25 @@ app.get('/ops', async (c) => {
     .map((r) => {
       const a = r.audit;
       const audit = !a ? '-' : 'skipped' in a ? `못 함(${esc(a.skipped)})` : `${pct(a.unsupported, a.sentences)}${a.sources < a.selected ? ' · 일부만' : ''}`;
-      return `<tr><td>${esc(r.at.slice(0, 16).replace('T', ' '))}</td><td>${r.done}${r.failed ? ` <span class="warn">(실패 ${r.failed})</span>` : ''}</td><td>${r.removed} → ${r.added}</td><td>${r.review ? pct(r.review.flagged, r.review.sentences) : '-'}</td><td>${audit}</td><td>${r.verify ? r.verify[1] : '-'}</td><td>${r.halted ? `<span class="warn">${esc(r.halted)}</span>` : '계속'}</td></tr>`;
+      return `<tr><td>${date(r.at)} ${time(r.at)}</td><td>${r.done}${r.failed ? ` <span class="warn">(실패 ${r.failed})</span>` : ''}</td><td>${r.removed} → ${r.added}</td><td>${r.review ? pct(r.review.flagged, r.review.sentences) : '-'}</td><td>${audit}</td><td>${r.verify ? r.verify[1] : '-'}</td><td>${r.halted ? `<span class="warn">${esc(r.halted)}</span>` : '계속'}</td></tr>`;
     })
     .join('');
   const redistill =
     left.pending.length || left.failed.length || rd.runs.length || rd.halted
-      ? `<section class="mcp-panel"><h2>원자 노트 재증류</h2><div class="mcp-grid"><div><b>상태</b><span>${rd.halted ? `<span class="warn">⛔ 스스로 멈춤: ${esc(rd.halted.reason)}</span><br><small class="muted">확인한 뒤 npm run cli -- retry</small>` : rd.finished ? '완료' : config.limits.redistillPerRun ? `진행 중 · 매일 05:20에 ${config.limits.redistillPerRun}건` : '일정 꺼짐(명령으로만)'}</span></div><div><b>남은 출처</b><span>${left.pending.length}건${left.failed.length ? ` · <span class="warn">실패 ${left.failed.length}건</span>` : ''}</span></div><div><b>알림(텔레그램)</b><span>${lastNotify ? `${lastNotify.ok ? '' : '<span class="warn">'}${esc(lastNotify.detail)}${lastNotify.ok ? '' : '</span>'} <small class="muted">(${esc(lastNotify.at.slice(11, 16))} UTC)</small>` : '<span class="muted">재시작 뒤 보낸 알림 없음</span>'}</span></div></div>
-${runRows ? `<h3>최근 실행의 증거</h3><div class="tablewrap"><table class="ops-table"><thead><tr><th>실행(UTC)</th><th>출처</th><th>노트</th><th>전수 검수 지적/문장</th><th>표본 재검수 원문 밖/문장</th><th>검증 문제</th><th>결과</th></tr></thead><tbody>${runRows}</tbody></table></div><p class="muted">멈춤 기준: 표본 재검수의 원문 밖 문장 ${Math.round(config.limits.auditHaltRate * 100)}% 초과 · 3건 연속 실패 · 검증 문제 증가 · 재검수 3회 연속 불가</p>` : ''}</section>`
+      ? `<section class="mcp-panel"><h2>원자 노트 재증류</h2><div class="mcp-grid"><div><b>상태</b><span>${rd.halted ? `<span class="warn">⛔ 스스로 멈춤: ${esc(rd.halted.reason)}</span><br><small class="muted">확인한 뒤 npm run cli -- retry</small>` : rd.finished ? '완료' : config.limits.redistillPerRun ? `진행 중 · 매일 05:20에 ${config.limits.redistillPerRun}건` : '일정 꺼짐(명령으로만)'}</span></div><div><b>남은 출처</b><span>${left.pending.length}건${left.failed.length ? ` · <span class="warn">실패 ${left.failed.length}건</span>` : ''}</span></div><div><b>알림(텔레그램)</b><span>${lastNotify ? `${lastNotify.ok ? '' : '<span class="warn">'}${esc(lastNotify.detail)}${lastNotify.ok ? '' : '</span>'} <small class="muted">(${time(lastNotify.at)})</small>` : '<span class="muted">재시작 뒤 보낸 알림 없음</span>'}</span></div></div>
+${runRows ? `<h3>최근 실행의 증거</h3><div class="tablewrap"><table class="ops-table"><thead><tr><th>실행 시각</th><th>출처</th><th>노트</th><th>전수 검수 지적/문장</th><th>표본 재검수 원문 밖/문장</th><th>검증 문제</th><th>결과</th></tr></thead><tbody>${runRows}</tbody></table></div><p class="muted">멈춤 기준: 표본 재검수의 원문 밖 문장 ${Math.round(config.limits.auditHaltRate * 100)}% 초과 · 3건 연속 실패 · 검증 문제 증가 · 재검수 3회 연속 불가</p>` : ''}</section>`
       : '';
   // 해설 노트(D26): 남은 출처·멈춤·최근 실행의 증거
   const exLeft = explainTargets();
   const ex = explainStatus();
   const exRows = [...ex.runs]
     .reverse()
-    .map((r) => `<tr><td>${esc(r.at.slice(0, 16).replace('T', ' '))}</td><td>${r.done}${r.failed ? ` <span class="warn">(실패 ${r.failed})</span>` : ''}</td><td>${r.review ? pct(r.review.cut, r.review.sentences) : '-'}</td><td>${r.dropped}</td><td>${r.verify[1]}</td><td>${r.halted ? `<span class="warn">${esc(r.halted)}</span>` : '계속'}</td></tr>`)
+    .map((r) => `<tr><td>${date(r.at)} ${time(r.at)}</td><td>${r.done}${r.failed ? ` <span class="warn">(실패 ${r.failed})</span>` : ''}</td><td>${r.review ? pct(r.review.cut, r.review.sentences) : '-'}</td><td>${r.dropped}</td><td>${r.verify[1]}</td><td>${r.halted ? `<span class="warn">${esc(r.halted)}</span>` : '계속'}</td></tr>`)
     .join('');
   const explainPanel =
     exLeft.pending.length || exLeft.failed.length || ex.runs.length || ex.halted
       ? `<section class="mcp-panel"><h2>해설 노트</h2><div class="mcp-grid"><div><b>상태</b><span>${ex.halted ? `<span class="warn">⛔ 스스로 멈춤: ${esc(ex.halted.reason)}</span><br><small class="muted">확인한 뒤 npm run cli -- retry</small>` : config.limits.explainPerRun ? `기존 출처 채우는 중 · 매일 09:00에 ${config.limits.explainPerRun}건` : '새 글만 자동(기존 출처는 명령으로: npm run cli -- explain)'}</span></div><div><b>해설 없는 출처</b><span>${exLeft.pending.length}건${exLeft.failed.length ? ` · <span class="warn">실패 ${exLeft.failed.length}건</span>` : ''}</span></div><div><b>해설 노트</b><span><a href="/explainers">${st.byType.explainer || 0}개 →</a></span></div></div>
-${exRows ? `<h3>최근 실행의 증거</h3><div class="tablewrap"><table class="ops-table"><thead><tr><th>실행(UTC)</th><th>출처</th><th>검수에서 지운 문장/문장</th><th>버린 인용</th><th>검증 문제</th><th>결과</th></tr></thead><tbody>${exRows}</tbody></table></div><p class="muted">멈춤 기준: 3건 연속 실패 · 한 실행의 실패 30% 초과(5건 이상) · 검증 문제 증가. 검수에서 지울 문장이 ${Math.round(config.limits.explainMaxCutRate * 100)}%를 넘는 해설은 쓰지 않고 실패로 셉니다.</p>` : ''}</section>`
+${exRows ? `<h3>최근 실행의 증거</h3><div class="tablewrap"><table class="ops-table"><thead><tr><th>실행 시각</th><th>출처</th><th>검수에서 지운 문장/문장</th><th>버린 인용</th><th>검증 문제</th><th>결과</th></tr></thead><tbody>${exRows}</tbody></table></div><p class="muted">멈춤 기준: 3건 연속 실패 · 한 실행의 실패 30% 초과(5건 이상) · 검증 문제 증가. 검수에서 지울 문장이 ${Math.round(config.limits.explainMaxCutRate * 100)}%를 넘는 해설은 쓰지 않고 실패로 셉니다.</p>` : ''}</section>`
       : '';
   const body = `<h1 class="h">운영</h1>
 <h2>최근 3일 운영 품질</h2>
@@ -698,7 +734,7 @@ ${exRows ? `<h3>최근 실행의 증거</h3><div class="tablewrap"><table class=
   <div><b>${m.capture_rate}%</b><span>수집 성공률</span></div>
   <div><b>${m.partial_rate}%</b><span>부분 저장률</span></div>
   <div><b>${m.claims}</b><span>생성 원자 노트</span></div>
-  <div><b>${m.failed + m.waiting}</b><span>실패·로그인 보류</span></div>
+  <div><b>${m.failed + m.waiting}</b><span>실패·보류</span></div>
   <div><b>${m.verify_problems.length}</b><span>검증 문제</span></div>
 </section>
 <p class="muted"><a href="/efforts">에포트 연결 →</a> ${er.on ? loopLine(er) : `꺼짐(${esc(er.reason)})`}</p>
@@ -714,11 +750,22 @@ const note=document.getElementById('new-token-note');const copy=async t=>{try{aw
 })();</script>
 <h2 style="margin-top:26px">현재 처리 상태</h2>
 <section class="stats">${Object.entries(counts).map(([k, v]) => `<div><b>${v}</b><span>${Q.statusLabel(k)}</span></div>`).join('')}</section>
-<p class="muted">색인 갱신 ${esc(st.built || '-')} · 운영 지표 ${esc(m.generated_at)} · 완료 항목은 아래 목록에 나오지 않습니다.</p>${sec || '<p class="muted">처리할 항목이 없습니다.</p>'}`;
+<p class="muted">색인 갱신 ${st.built ? `${date(st.built)} ${time(st.built)}` : '-'} · 운영 지표 ${date(m.generated_at)} ${time(m.generated_at)} · 완료 항목은 아래 목록에 나오지 않습니다.</p>${sec || '<p class="muted">처리할 항목이 없습니다.</p>'}`;
   return c.html(layout('운영', body, { active: '/ops' }));
 });
 
-export function startWeb() {
-  serve({ fetch: app.fetch, hostname: config.host, port: config.webPort });
-  log(`웹 UI http://${config.host}:${config.webPort}`);
+/** 웹 UI를 연다. 실제로 열린 뒤에 돌아오고, 열지 못하면 이유를 담아 던진다 */
+export function startWeb(): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let open = false;
+    const server = serve({ fetch: app.fetch, hostname: config.host, port: config.webPort }, () => {
+      open = true;
+      log(`웹 UI http://${config.host}:${config.webPort}`);
+      resolve();
+    });
+    server.on('error', (e: NodeJS.ErrnoException) => {
+      if (open) return log('웹 서버 오류:', e.message);
+      reject(new Error(listenFailure('웹 UI', config.webPort, 'WEB_PORT', e)));
+    });
+  });
 }

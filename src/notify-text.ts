@@ -30,13 +30,14 @@ function createMessageBuilder() {
   };
 }
 
-/** 알림에 쓸 글 이름. X 글은 제목이 "Post by @x on X"처럼 기계적이라 "@x의 X 게시물"로 바꾼다. */
+/** 알림에 쓸 글 이름. X 글은 제목이 "Post by @x on X"처럼 기계적이라 "@x의 X 게시물"로 바꾼다. 롱폼 아티클은 글쓴이가 붙인 제목이 따로 있어 그 제목을 쓴다. */
 export function sourceLabel(s: SourceInfo): string {
   const title = (s.title || '').trim();
   if (s.platform === 'x') {
     const handle = (s.author || '').match(/@(\w+)/)?.[1] || title.match(/@(\w+)/)?.[1];
     if (handle) {
       const text = title.match(/ on X: (.+)$/)?.[1]?.trim();
+      if (!text && title && !/ on X$/.test(title)) return `@${handle}의 X 아티클 — ${clip(title, 60)}`;
       return `@${handle}의 X 게시물${text ? ` — ${clip(text, 60)}` : ''}`;
     }
   }
@@ -97,7 +98,8 @@ function appendLinks(
 export type ProcessOutcome =
   | { kind: 'notes'; claims: number; explainer: boolean; demoted?: boolean }
   | { kind: 'archive' }
-  | { kind: 'failed'; error: string };
+  /** rawSaved: 원문 파일이 지금 저장소에 있는가. 주지 않으면 원문이 남아 있다고 말하지 않는다 */
+  | { kind: 'failed'; error: string; rawSaved?: boolean };
 
 /** 분류·노트 작성 단계가 그 글에 대해 끝났을 때(성공, 보관만, 실패). 사용량 제한으로 미룬 경우는 알리지 않는다. */
 export function processedMessage(s: SourceInfo, o: ProcessOutcome, links?: Links): NotifyMessage {
@@ -112,8 +114,9 @@ export function processedMessage(s: SourceInfo, o: ProcessOutcome, links?: Links
   if (o.kind === 'failed') {
     b.line(`❌ 노트 작성 실패: ${label}`);
     b.line(clip(o.error, 200));
-    b.line('→ 원문은 저장돼 있습니다. 웹 UI /ops에서 확인하거나 retry로 다시 시도할 수 있습니다');
-    appendLinks(b, links, { raw: true, ops: true });
+    const saved = o.rawSaved === undefined ? '' : o.rawSaved ? '원문은 저장돼 있습니다. ' : '원문 파일이 없어 다시 수집해야 합니다. ';
+    b.line(`→ ${saved}웹 UI /ops에서 확인하거나 맥미니에서 npm run cli -- retry 로 다시 시도할 수 있습니다`);
+    appendLinks(b, links, { raw: o.rawSaved !== false, ops: true });
     return b.build();
   }
   // light는 원래 원자 노트를 만들지 않는다. "뽑을 내용 없음"은 deep에서 근거 있는 주장이 하나도 안 나와 내려간 경우뿐이다
@@ -124,5 +127,18 @@ export function processedMessage(s: SourceInfo, o: ProcessOutcome, links?: Links
   b.line(`📝 노트 작성 완료: ${label}`);
   b.line(parts.join(' · '));
   appendLinks(b, links, { explainer: o.explainer, source: true, claims: true });
+  return b.build();
+}
+
+/** AI 모델에 연결하지 못해 노트 작성이 멈췄을 때. 원문은 이미 저장돼 있고, 연결되면 다음 실행에서 이어 간다 */
+export function outageMessage(error: string, web?: string): NotifyMessage {
+  const b = createMessageBuilder();
+  b.line('⏸️ AI 모델에 연결하지 못해 노트 작성을 멈췄습니다');
+  b.line(clip(error, 200));
+  b.line('→ Mac mini에서 agy와 claude의 로그인 상태를 확인해 주세요. 연결되면 다음 실행에서 이어서 씁니다');
+  if (web) {
+    b.line('🔗 ');
+    b.link('운영 화면', `${web}/ops`);
+  }
   return b.build();
 }

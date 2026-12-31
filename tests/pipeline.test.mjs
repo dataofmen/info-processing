@@ -37,6 +37,7 @@ Object.assign(process.env, {
   LLM_REDUCE_ORDER: 'ollama',
   LLM_REFLECT_ORDER: 'ollama',
   REVIEW_ON_DISTILL: '0',
+  POLISH_ON_DISTILL: '0',
   EXPLAIN_TIERS: 'off',
   TELEGRAM_BOT_TOKEN: '',
   TELEGRAM_CHAT_ID: '',

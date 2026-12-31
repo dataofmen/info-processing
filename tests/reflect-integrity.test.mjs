@@ -1,0 +1,220 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { isolateTestGit } from './helpers/git-env.mjs';
+
+isolateTestGit();
+
+// 주제 지도 갱신이 앞서 쌓은 내용을 잃지 않는지, 증류가 중간에 끊겨도 노트가 두 벌이 되지 않는지 본다
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reflect-test-'));
+let replies = [];
+const prompts = [];
+const ollama = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (d) => (body += d));
+  req.on('end', () => {
+    if (req.url !== '/api/chat') return res.writeHead(404).end('{}');
+    prompts.push(JSON.parse(body).messages[0].content);
+    const reply = replies.length > 1 ? replies.shift() : replies[0];
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ message: { content: JSON.stringify(reply) } }));
+  });
+});
+await new Promise((r) => ollama.listen(0, '127.0.0.1', r));
+Object.assign(process.env, {
+  STATE_DIR: path.join(root, 'state'),
+  QUEUE_DIR: path.join(root, 'state', 'queue'),
+  KNOWLEDGE_DIR: path.join(root, 'knowledge'),
+  ASSETS_DIR: path.join(root, 'assets'),
+  INDEX_DB: path.join(root, 'index.db'),
+  OLLAMA_URL: `http://127.0.0.1:${ollama.address().port}`,
+  LLM_REDUCE_ORDER: 'ollama',
+  LLM_REFLECT_ORDER: 'ollama',
+  REVIEW_ON_DISTILL: '0',
+  POLISH_ON_DISTILL: '0',
+  EXPLAIN_TIERS: 'none',
+  OVERVIEW_PER_RUN: '',
+  GIT_PUSH: '',
+  TELEGRAM_BOT_TOKEN: '',
+  TELEGRAM_CHAT_ID: '',
+});
+test.after(() => ollama.close());
+
+const { config } = await import('../src/config.ts');
+const { initKnowledge } = await import('../src/init.ts');
+const { gitCommit, readDoc, stringifyDoc, writeFile } = await import('../src/util.ts');
+const { verifyAll } = await import('../src/verify.ts');
+const { flat, numbersNotInRaw } = await import('../src/distill.ts');
+const { normalizeExplained } = await import('../src/explain.ts');
+const { lintProse } = await import('../src/writing.ts');
+const Q = await import('../src/queue.ts');
+const { runProcess, sourceTitle } = await import('../src/stages/process.ts');
+const { refreshOverviews, runReflect } = await import('../src/stages/reflect.ts');
+
+initKnowledge();
+const K = config.knowledgeDir;
+const git = (...a) => execFileSync('git', a, { cwd: K, encoding: 'utf8' }).trim();
+const doc = (rel) => readDoc(path.join(K, rel));
+const topic = (name) => doc(`topics/${name}.md`);
+const listed = (name) => [...topic(name).body.split('## 노트')[1].matchAll(/^- \[\[([^\]|]+)/gm)].map((m) => m[1]);
+
+const SRC = '20261201-web-aaaaaaaa';
+writeFile(path.join(K, `raw/2026/12/${SRC}.raw.md`), stringifyDoc({ type: 'raw', title: '원문', source: 'https://example.com/a' }, '본문'));
+writeFile(path.join(K, `notes/sources/${SRC}.md`), stringifyDoc({ type: 'source', id: SRC, title: '원문', tier: 'deep', raw: `raw/2026/12/${SRC}.raw.md`, reflected: true }, `# 원문\n\n[[${SRC}.raw]]`));
+const claim = (name, reflected = false) => writeFile(path.join(K, `notes/${name}.md`), stringifyDoc({ type: 'claim', title: name, sources: [SRC], created: '2026-12-01', reflected }, `# ${name}\n\n${name}는 본문이다.\n\n---\n출처: [[${SRC}|원문]]`));
+const entry = (title, notes, extra = {}) => ({ title, description: '설명이다', notes: notes.map((note) => ({ note, line: `${note}을 설명한다` })), refs: [], ...extra });
+const overview = (title, text) => ({ topics: [{ title, overview: text }] });
+
+test('an existing overview is shown to the model with the whole note list, and only fresh notes are marked new', async () => {
+  claim('첫째 주장이다');
+  claim('둘째 주장이다');
+  gitCommit(K, 'seed');
+  replies = [{ topics: [entry('LLM Agents', ['첫째 주장이다', '둘째 주장이다'])], related: [] }, overview('LLM Agents', '두 주장은 서로 돕는다 [[첫째 주장이다]].')];
+  assert.equal(await runReflect(), 2);
+  assert.equal(topic('LLM Agents').data.overview, 2);
+
+  claim('셋째 주장이다');
+  gitCommit(K, 'seed');
+  prompts.length = 0;
+  // 대소문자가 다른 제목으로 답해도 같은 주제다. 덮어쓰지 않고 목록에 보탠다
+  replies = [{ topics: [entry('llm agents', ['셋째 주장이다'])], related: [] }, overview('llm agents', '세 주장은 서로 돕는다 [[첫째 주장이다]]. 셋째는 반대한다 [[셋째 주장이다]].')];
+  await runReflect();
+  assert.match(prompts[1], /두 주장은 서로 돕는다/);
+  assert.match(prompts[1], /- \[새\] \[\[셋째 주장이다\]\]/);
+  assert.match(prompts[1], /\n- \[\[첫째 주장이다\]\]/);
+  assert.deepEqual(fs.readdirSync(path.join(K, 'topics')).filter((f) => f.endsWith('.md')), ['LLM Agents.md']);
+  assert.deepEqual(listed('LLM Agents'), ['첫째 주장이다', '둘째 주장이다', '셋째 주장이다']);
+  assert.equal(topic('LLM Agents').data.title, 'LLM Agents');
+  assert.deepEqual(verifyAll(), []);
+});
+
+test('headings, stray links and missing lines in the answer cannot damage the note list', async () => {
+  claim('넷째 주장이다');
+  gitCommit(K, 'seed');
+  replies = [
+    { topics: [entry('LLM Agents', ['넷째 주장이다']), { title: 'LLM Agents', notes: [{ note: '넷째 주장이다' }, null, { note: 3 }], refs: 'x' }, null, { title: {} }], related: [{ note: '넷째 주장이다', related: null }, null] },
+    overview('LLM Agents', '## 노트\n- 네 주장을 묶는다 [[넷째 주장이다]].\n# 제목\n없는 것을 가리킨다 [[없는 노트]].'),
+  ];
+  await runReflect();
+  assert.equal(listed('LLM Agents').length, 4);
+  const { body } = topic('LLM Agents');
+  assert.equal(body.match(/^## 노트$/gm).length, 1);
+  assert.ok(!/undefined|\[object|\[\[없는 노트/.test(body));
+  assert.deepEqual(verifyAll(), []);
+
+  claim('다섯째 $& 주장이다');
+  gitCommit(K, 'seed');
+  replies = [{ topics: [{ title: 'LLM Agents', notes: [{ note: '다섯째 $& 주장이다' }], refs: [] }], related: [{ note: '다섯째 $& 주장이다', related: ['첫째 주장이다'] }] }, overview('LLM Agents', '다섯 주장을 묶는다 [[첫째 주장이다]].')];
+  await runReflect();
+  assert.equal(listed('LLM Agents').length, 5);
+  assert.ok(topic('LLM Agents').body.includes('- [[다섯째 $& 주장이다]]\n') || topic('LLM Agents').body.trimEnd().endsWith('- [[다섯째 $& 주장이다]]'), 'a note without a line is listed without "— undefined"');
+  assert.ok(doc('notes/첫째 주장이다.md').body.includes('- [[다섯째 $& 주장이다]]'));
+});
+
+test('a note the model left out is asked for once, then retried on later runs, but not forever', async () => {
+  claim('외톨이 주장이다');
+  gitCommit(K, 'seed');
+  prompts.length = 0;
+  replies = [{ topics: [], related: [] }];
+  for (const [i, want] of [false, false, true].entries()) {
+    await runReflect();
+    assert.equal(doc('notes/외톨이 주장이다.md').data.reflected, want, `run ${i + 1}`);
+  }
+  assert.match(prompts[1], /주제에 넣지 않은 새 노트 1개: 외톨이 주장이다/);
+  assert.equal(await runReflect(), 0);
+});
+
+test('a topic never takes the name of a note, and a failed overview keeps the old one until the next run', async () => {
+  claim('이름 겹침');
+  claim('다른 주장이다');
+  gitCommit(K, 'seed');
+  replies = [{ topics: [entry('이름 겹침', ['이름 겹침', '다른 주장이다'])], related: [] }, { topics: [] }];
+  await runReflect();
+  assert.equal(topic('이름 겹침 (주제)').data.overview, 'pending');
+  assert.deepEqual(verifyAll(), []);
+  replies = [overview('이름 겹침', '두 주장을 묶는다 [[다른 주장이다]].')];
+  assert.equal(await runReflect(), 0, 'no new notes');
+  assert.equal(topic('이름 겹침 (주제)').data.overview, 2);
+  assert.match(topic('이름 겹침 (주제)').body, /두 주장을 묶는다/);
+  assert.equal(listed('이름 겹침 (주제)').length, 2);
+  assert.equal(git('status', '--porcelain'), '');
+});
+
+test('old overviews are rewritten only as many as asked, and the lists stay as they were', async () => {
+  writeFile(path.join(K, 'topics/옛 주제.md'), stringifyDoc({ type: 'topic', title: '옛 주제', notes_count: 2 }, '# 옛 주제\n\n## 개요\n낡은 개요 [[첫째 주장이다]].\n\n## 노트\n- [[첫째 주장이다]] — 하나\n- [[둘째 주장이다]] — 둘\n\n## 참고 자료\n- [[' + SRC + '|원문]] — 자료'));
+  gitCommit(K, 'seed');
+  assert.equal(await refreshOverviews(0), 0);
+  replies = [overview('옛 주제', '새 개요다 [[둘째 주장이다]].')];
+  assert.equal(await refreshOverviews(1), 1);
+  assert.equal(topic('옛 주제').body.trim(), '# 옛 주제\n\n## 개요\n새 개요다 [[둘째 주장이다]].\n\n## 노트\n- [[첫째 주장이다]] — 하나\n- [[둘째 주장이다]] — 둘\n\n## 참고 자료\n- [[' + SRC + '|원문]] — 자료');
+});
+
+const RAW = '실패를 먼저 읽는 편이 낫다고 팀은 판단했다. 평가 점수는 .69였다.';
+let seq = 0;
+function captured(tier, title = '글') {
+  const id = `20261202-web-0000000${++seq}`;
+  const rel = `raw/2026/12/${id}.raw.md`;
+  writeFile(path.join(K, rel), stringifyDoc({ type: 'raw', title, source: `https://example.com/${id}`, platform: 'web' }, RAW));
+  gitCommit(K, 'raw');
+  Q.save({ id, url: `https://example.com/${id}`, platform: 'web', status: 'triaged', tier, raw: rel, origin: 'cli', attempts: 0, created_at: `2026-12-02T00:00:0${seq}`, updated_at: '' });
+  return id;
+}
+const reduced = (title) => ({
+  summary: ['팀은 실패를 먼저 읽는다. [[위키링크]]'],
+  why_saved: '평가 방법을 참고하려고 저장했다.',
+  tags: ['평가'],
+  quotes: [],
+  claims: title ? [{ title, body: '팀은 실패를 먼저 읽는 편이 낫다고 판단했다. 평가 점수는 0.69였다.', context: '평가를 맡은 팀이 자기 경험을 말했다.', evidence: '경험', quotes: [{ text: '실패를 먼저 읽는 편이 낫다고 팀은 판단했다.' }], limits: [], question: '' }] : [],
+});
+
+test('a run killed right after the commit does not write the same notes twice', async () => {
+  const id = captured('deep', '제목에 [[링크]]가 있다');
+  replies = [reduced('실패를 먼저 읽는 편이 더 낫다고 본다')];
+  assert.equal(await runProcess(), 1);
+  assert.deepEqual(verifyAll(), [], 'wikilinks in the title and the summary do not become broken links');
+  const base = git('rev-parse', 'HEAD~1');
+  Q.save({ ...Q.get(id), status: 'triaged', reduce_base: base, relations: undefined }); // 커밋 뒤, 상태를 적기 전에 꺼진 모양
+  prompts.length = 0;
+  assert.equal(await runProcess(), 1);
+  assert.equal(prompts.length, 0, 'no model call');
+  assert.deepEqual([Q.get(id).status, Q.get(id).relations, Q.get(id).reduce_base], ['reduced', 'pending', undefined]);
+  assert.deepEqual(fs.readdirSync(path.join(K, 'notes')).filter((f) => f.startsWith('실패를 먼저')), ['실패를 먼저 읽는 편이 더 낫다고 본다.md']);
+
+  // reflect 커밋 뒤에 꺼졌으면 다음 reflect가 상태를 끝낸다
+  const file = path.join(K, 'notes/실패를 먼저 읽는 편이 더 낫다고 본다.md');
+  const d = readDoc(file);
+  writeFile(file, stringifyDoc({ ...d.data, reflected: true }, d.body));
+  gitCommit(K, 'reflected');
+  await runReflect();
+  assert.equal(Q.get(id).status, 'done');
+});
+
+test('promoting a light source to deep keeps the topics it was woven into', async () => {
+  const id = captured('light');
+  replies = [reduced()];
+  await runProcess();
+  const f = path.join(K, `notes/sources/${id}.md`);
+  const d = readDoc(f);
+  writeFile(f, stringifyDoc({ ...d.data, topics: ['LLM Agents'], reflected: true }, d.body));
+  gitCommit(K, 'woven');
+  Q.save({ ...Q.get(id), status: 'triaged', tier: 'deep' });
+  replies = [reduced('올린 글에서도 실패를 먼저 읽는 편이 낫다')];
+  await runProcess();
+  assert.deepEqual([doc(`notes/sources/${id}.md`).data.tier, doc(`notes/sources/${id}.md`).data.topics], ['deep', ['LLM Agents']]);
+});
+
+test('text rules: objects, decimals, units, sentence length and made-up titles', () => {
+  assert.equal(flat({ text: '안의 글' }), '안의 글');
+  assert.equal(flat({ other: 1 }), '');
+  assert.deepEqual(normalizeExplained({ implications: [{ text: '해 볼 일이다' }, {}] }).implications, ['해 볼 일이다']);
+  assert.deepEqual(numbersNotInRaw('0.69와 636억 달러', 'r = .69, $63.6 billion'), []);
+  assert.deepEqual(numbersNotInRaw('637억 달러', '$63.6 billion'), ['637']);
+  assert.equal(lintProse(['짧은 문장이다.']).length, 0);
+  assert.equal(lintProse([`${'긴 문장을 '.repeat(25)}쓴다.`, '中文表現이다.']).length, 2);
+  assert.equal(sourceTitle({ title: 'Post by @kim on X', platform: 'x' }, '실패를 먼저 읽는 평가법'), '실패를 먼저 읽는 평가법 (@kim)');
+  assert.equal(sourceTitle({ title: '원래 제목', platform: 'web' }, '지은 제목'), '원래 제목');
+});

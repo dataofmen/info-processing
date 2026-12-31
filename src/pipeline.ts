@@ -1,6 +1,6 @@
 import { config } from './config.ts';
 import * as Q from './queue.ts';
-import { gitCommit, gitFailureReason, gitUnstage, log, readJson, recoverInterrupted, withLockStatus, writeJson, type LockResult } from './util.ts';
+import { gitCommit, gitFailureReason, gitUnstage, keepCorrupt, log, readStateFile, recoverInterrupted, withLockStatus, writeJson, type LockResult } from './util.ts';
 import { runCapture, type RunCaptureResult } from './stages/capture.ts';
 import { runProcess } from './stages/process.ts';
 import { runReflect } from './stages/reflect.ts';
@@ -9,10 +9,34 @@ import { closeRun, finishRedistill, redistillStatus, redistillTargets, runRedist
 import { closeExplainRun, explainStatus, runExplain } from './stages/explain.ts';
 import { auditBatch } from './audit.ts';
 import { applyApproved, listRelationCandidates } from './relations.ts';
-import { buildIndex } from './indexer.ts';
+import { buildIndex, buildIndexIsolated } from './indexer.ts';
 import { verifyAll } from './verify.ts';
 import { notify } from './notify.ts';
-import { saveOpsSnapshot } from './ops.ts';
+import { ALL_CLEAR, diskFree, gib, holdLine, saveOpsSnapshot, serviceAlerts } from './ops.ts';
+
+/** 단계가 색인을 만드는 방법. serve는 시작할 때 따로 띄운 프로세스로 바꾼다. 명령으로 돌릴 때는 그대로 이 프로세스에서 만든다 */
+let indexNow: () => Promise<unknown> = () => buildIndex();
+export const useIsolatedIndex = () => void (indexNow = () => buildIndexIsolated());
+export const makeIndex = () => indexNow();
+
+/** 사람이 읽을 오류 이유 */
+export function errorText(e: any): string {
+  const why = e?.stderr ? gitFailureReason(e) : String(e?.message || e);
+  return /ENOSPC|no space left/i.test(why) ? `디스크가 가득 차 저장하지 못했습니다(${why})` : why;
+}
+
+const ALERT_GAP_MS = 6 * 3_600_000;
+const alerted = new Map<string, number>();
+
+/** 오류 알림. 1분마다 다시 시도하는 일이 같은 이유로 계속 실패해도 6시간에 한 번만 보낸다. 보냈으면 true */
+export async function alertOnce(source: string, text: string, why = text): Promise<boolean> {
+  // 임시 파일 이름·PID처럼 실패할 때마다 바뀌는 부분은 빼고 비교한다
+  const key = `${source}|${why.replace(/[0-9a-f]{8,}|\d+/gi, '#')}`;
+  if (Date.now() - (alerted.get(key) ?? -Infinity) < ALERT_GAP_MS) return false;
+  alerted.set(key, Date.now());
+  await notify(text);
+  return true;
+}
 
 export async function runStage<T>(name: string, fn: () => Promise<T>): Promise<LockResult<T | undefined>> {
   return withLockStatus('pipeline', async () => {
@@ -29,13 +53,13 @@ export async function runStage<T>(name: string, fn: () => Promise<T>): Promise<L
         r = await fn();
       } finally {
         // 단계가 색인을 만들지 않았으면(할 일이 없었거나 실패) 반영한 관계가 검색·화면에 보이도록 여기서 만든다
-        if (applied && !r) await buildIndex().catch((e) => log('색인 실패', e.message));
+        if (applied && !r) await indexNow().catch((e) => log('색인 실패', e.message));
       }
       return r;
     } catch (e: any) {
-      const errMsg = e?.stderr ? gitFailureReason(e) : String(e?.message || e);
+      const errMsg = errorText(e);
       log(`${name} 오류:`, errMsg);
-      await notify(`⚠️ ${name} 단계 오류: ${errMsg.slice(0, 300)}`);
+      await alertOnce(name, `⚠️ ${name} 단계 오류: ${errMsg.slice(0, 300)}`, errMsg);
       return undefined;
     }
   });
@@ -57,16 +81,24 @@ export async function commitAssetsBestEffort(
   const commitFn = deps.commit ?? gitCommit;
   const unstageFn = deps.unstage ?? gitUnstage;
   const notifyFn = deps.notify ?? notify;
-  try {
-    const committed = commitFn(config.assetsDir, `assets: ${capturedCount}건`, files);
-    return { ok: true, committed };
-  } catch (e: any) {
-    unstageFn(config.assetsDir, files);
-    const reason = gitFailureReason(e);
-    log(`assets 커밋 실패(수집·색인·증류는 계속 진행): ${reason}`);
-    await notifyFn(`⚠️ assets 저장소 커밋 실패(${files.length}개 파일): ${reason}\n→ 원문 수집·증류는 계속 진행됩니다. assets 저장소 상태를 확인하세요.`);
-    return { ok: false, committed: false, error: reason };
-  }
+  const tryCommit = (paths: string[]): { committed: boolean; error?: string } => {
+    try {
+      return { committed: commitFn(config.assetsDir, `assets: ${capturedCount}건`, paths) };
+    } catch (e: any) {
+      unstageFn(config.assetsDir, paths);
+      return { committed: false, error: gitFailureReason(e) };
+    }
+  };
+  const all = tryCommit(files);
+  if (!all.error) return { ok: true, committed: all.committed };
+  // 큰 PDF 하나 때문에 다른 글의 이미지까지 빠지지 않게 파일마다 나눠 다시 커밋한다
+  const results = files.length > 1 ? files.map((f) => ({ f, ...tryCommit([f]) })) : [{ f: files[0], ...all }];
+  const failed = results.filter((r) => r.error);
+  if (!failed.length) return { ok: true, committed: true };
+  const reason = failed[0].error!;
+  log(`assets 커밋 실패(수집·색인·증류는 계속 진행): ${failed.map((r) => r.f).join(', ')} — ${reason}`);
+  await notifyFn(`⚠️ assets 저장소 커밋 실패(${failed.length}개 파일): ${reason}\n→ 원문 수집·증류는 계속 진행됩니다. 파일은 디스크에 남아 있습니다. assets 저장소 상태를 확인하세요.`);
+  return { ok: false, committed: false, error: reason };
 }
 
 export const captureStage = (
@@ -82,7 +114,7 @@ export const captureStage = (
     const res = await (deps.runCapture ?? runCapture)({ retryWaiting });
     if (res.captured) {
       await (deps.commitAssets ?? commitAssetsBestEffort)(res.assets, res.captured);
-      const indexFn = deps.buildIndex ?? buildIndex;
+      const indexFn = deps.buildIndex ?? indexNow;
       await indexFn().catch((e) => log('색인 실패', e.message));
       // 새로 수집된 항목은 같은 실행에서 즉시 triage → reduce까지 처리한다.
       const processed = await (deps.runProcess ?? runProcess)();
@@ -91,7 +123,7 @@ export const captureStage = (
     return res.captured;
   });
 
-export const processStage = () => runStage('process', async () => ((await runProcess()) ? buildIndex() : 0));
+export const processStage = () => runStage('process', async () => ((await runProcess()) ? indexNow() : 0));
 
 /** 재증류가 끝났으면(남은 출처 없음 + 새 노트가 모두 주제에 엮임) 빈 주제 지도를 정리하고 알린다 */
 export async function wrapUpRedistill() {
@@ -108,7 +140,7 @@ export const reflectStage = () =>
     // 주제에 엮인 새 claim과 같은 주제 claim 사이의 관계를 제안한다. 후보로만 저장하므로 색인과 무관하다
     await runRelate().catch((e) => log('relate 오류:', e.message));
     const wrapped = await wrapUpRedistill();
-    return n || wrapped ? buildIndex() : 0;
+    return n || wrapped ? indexNow() : 0;
   });
 
 /**
@@ -130,7 +162,7 @@ export const redistillStage = (opts: { limit?: number; ids?: string[] } = {}) =>
       log(end.line);
       await notify(end.line);
       // 노트는 이미 바뀌어 커밋되었다. reflect가 실패해도 지워진 노트가 검색에 남지 않게 색인은 다시 만든다
-      if (r.done) await buildIndex();
+      if (r.done) await indexNow();
     }
     if (r.done) await wrapUpRedistill();
     return r.done;
@@ -147,7 +179,7 @@ export const explainStage = (opts: { limit?: number; ids?: string[]; force?: boo
     const end = closeExplainRun(r);
     log(end.line);
     await notify(end.line);
-    if (r.done) await buildIndex();
+    if (r.done) await indexNow();
     return r.done;
   });
 
@@ -160,26 +192,63 @@ export const backupDailyStage = () =>
     if (r.warnings.length) await notify(`🗄️ 자동 백업 경고\n${r.warnings.join('\n')}`);
   });
 
+/**
+ * 매일 08:00 알림. 소유자가 받는 유일한 정기 신호이므로 항목 하나를 확인하지 못해도 나머지는 보낸다.
+ * 확인할 일이 있으면 맨 위에 무엇이 문제이고 무엇을 하면 되는지 적는다.
+ */
 export async function healthCheck() {
-  const c = Q.counts();
-  const today = new Date().toISOString().slice(0, 10);
-  const todays = Q.all().filter((i) => i.created_at.startsWith(today)).length;
-  const problems = verifyAll();
-  const ops = saveOpsSnapshot(3);
-  const action = ops.suggestions[0] || '이상 징후 없음';
-  const { exposureLine } = await import('./exposure.ts');
-  const exposure = config.role === 'production' ? `\n${await exposureLine()}` : '';
-  const { listCandidates } = await import('./conversation-knowledge.ts');
-  const pending = listCandidates('pending').length;
-  const relations = listRelationCandidates('pending').length;
-  const old = redistillTargets();
-  const stopped = redistillStatus().halted;
-  const exHalted = explainStatus().halted;
-  const exLine = exHalted ? `\n해설 노트 채우기 ⛔ 멈춰 있음(${exHalted.reason})` : '';
-  const oldLine = old.pending.length + old.failed.length ? `\n재증류 남은 출처 ${old.pending.length}건${old.failed.length ? ` · 실패 ${old.failed.length}건` : ''}${stopped ? ` · ⛔ 멈춰 있음(${stopped.reason})` : ''}` : '';
-  await notify(
-    `📋 일일 상태 ${today}\n수집 ${todays}건 · 대기 ${(c.queued || 0) + (c.captured || 0) + (c.triaged || 0)} · 주제 반영 대기 ${c.reduced || 0} · 보류 ${c.waiting || 0} · 실패 ${c.failed || 0}\n최근 3일 수집 성공률 ${ops.capture_rate}% · 부분 저장 ${ops.partial_rate}% · 원자 노트 ${ops.claims}개\n검증 문제 ${problems.length}건${pending ? ` · 대화 지식 후보 ${pending}건 검토 대기(웹 UI 운영 화면)` : ''}${relations ? ` · 관계 후보 ${relations}건 검토 대기(/ops/relations)` : ''}${oldLine}${exLine}${exposure}\n진단: ${action}`,
-  );
+  const unknown: string[] = [];
+  const attempt = async <T>(what: string, fn: () => T | Promise<T>): Promise<T | undefined> => {
+    try {
+      return await fn();
+    } catch (e: any) {
+      log(`일일 상태 확인 실패(${what}):`, errorText(e));
+      unknown.push(what);
+      return undefined;
+    }
+  };
+  const ops = await attempt('운영 지표', () => saveOpsSnapshot(3));
+  const service = await attempt('백업·원격 저장·일정', serviceAlerts);
+  const queue = await attempt('대기열', () => {
+    const c = Q.counts();
+    const day = Date.now() - 24 * 3_600_000;
+    const recent = Q.all().filter((i) => Date.parse(i.created_at) >= day).length;
+    const hold = ops ? holdLine(ops.hold) : '';
+    return `지난 24시간 수집 ${recent}건 · 대기 ${(c.queued || 0) + (c.captured || 0) + (c.triaged || 0)} · 주제 반영 대기 ${c.reduced || 0} · 보류 ${c.waiting || 0}${hold ? `(${hold})` : ''} · 실패 ${c.failed || 0}${c.failed ? '(다시 시도: npm run cli -- retry)' : ''}`;
+  });
+  const problems = await attempt('노트 검증', () => verifyAll().length);
+  const pending = await attempt('대화 지식 후보', async () => (await import('./conversation-knowledge.ts')).listCandidates('pending').length);
+  const relations = await attempt('관계 후보', () => listRelationCandidates('pending').length);
+  const old = await attempt('재증류', () => {
+    const { pending, failed } = redistillTargets();
+    const stopped = redistillStatus().halted;
+    return pending.length + failed.length || stopped ? `재증류 남은 출처 ${pending.length}건${failed.length ? ` · 실패 ${failed.length}건` : ''}${stopped ? ` · ⛔ 멈춰 있음(${stopped.reason})` : ''}` : '';
+  });
+  const explain = await attempt('해설 노트', () => {
+    const stopped = explainStatus().halted;
+    return stopped ? `해설 노트 채우기 ⛔ 멈춰 있음(${stopped.reason})` : '';
+  });
+  const exposure = config.role === 'production' ? await attempt('인터넷 공개', async () => (await import('./exposure.ts')).exposureLine()) : '';
+  // 운영 지표를 계산하지 못했을 때도 디스크 부족은 알린다
+  const disk = ops ? null : diskFree();
+
+  const alerts = [...(ops?.alerts ?? []), ...(service ?? [])];
+  if (disk) alerts.push(`운영 지표를 계산하지 못했습니다(디스크 여유 ${gib(disk.bytes)}). → 맥미니에서 npm run cli -- doctor`);
+  const others = ops ? ops.suggestions.filter((s) => s !== ALL_CLEAR && !ops.alerts.includes(s)) : [];
+  if (!others.length && !alerts.length && !unknown.length) others.push(ALL_CLEAR);
+  const lines = [
+    `📋 일일 상태 ${timeParts(new Date()).day}`,
+    ...(alerts.length ? [`⚠️ 확인할 일 ${alerts.length}가지`, ...alerts.map((a, i) => `${i + 1}. ${a}`), ''] : []),
+    queue,
+    ops && `최근 3일 수집 성공률 ${ops.capture_rate}% · 부분 저장 ${ops.partial_rate}% · 원자 노트 ${ops.claims}개`,
+    problems !== undefined && `검증 문제 ${problems}건${pending ? ` · 대화 지식 후보 ${pending}건 검토 대기(웹 UI 운영 화면)` : ''}${relations ? ` · 관계 후보 ${relations}건 검토 대기(/ops/relations)` : ''}`,
+    old,
+    explain,
+    exposure,
+    unknown.length > 0 && `확인하지 못한 항목: ${unknown.join(', ')} (이유는 serve.log)`,
+    others.length > 0 && `진단: ${others[0]}`,
+  ];
+  await notify(lines.filter((l) => typeof l === 'string' && (l || alerts.length)).join('\n').replace(/\n{3,}/g, '\n\n'));
 }
 
 // ---------------- 스케줄러 ----------------
@@ -192,12 +261,30 @@ const timeParts = (d: Date) => ({
   day: d.toLocaleDateString('sv'),
 });
 
-/** 처음 켤 때 지난 슬롯을 한꺼번에 돌리지 않도록 오늘 지난 슬롯은 표시만 한다 */
-export function initScheduleState(slots: ScheduleSlot[], statePath: string, nowDate = new Date()) {
+type ScheduleState = Record<string, string>;
+
+/** 일정 기록을 저장한다. 디스크가 가득 차도 던지지 않는다(이 프로세스 안의 기록으로 계속 돈다) */
+function saveSchedule(statePath: string, st: ScheduleState) {
+  try {
+    keepCorrupt(statePath);
+    writeJson(statePath, st);
+  } catch (e: any) {
+    log('일정 기록을 저장하지 못했습니다:', errorText(e));
+  }
+}
+
+/**
+ * 켤 때 지난 슬롯을 한꺼번에 돌리지 않도록 오늘 지난 슬롯은 표시만 한다.
+ * rerun에 든 슬롯은 표시를 지워, 시각이 지났으면 첫 tick에서 한 번 돈다(오래 밀린 백업).
+ */
+export function initScheduleState(slots: ScheduleSlot[], statePath: string, nowDate = new Date(), rerun: string[] = []) {
   const { hm, day } = timeParts(nowDate);
-  const st = readJson<Record<string, string>>(statePath, {});
-  for (const [key, at] of slots) if (hm >= at && !st[key]) st[key] = day;
-  writeJson(statePath, st);
+  const st = readStateFile<ScheduleState>(statePath).value as ScheduleState;
+  for (const [key, at] of slots) {
+    if (rerun.includes(key)) delete st[key];
+    else if (hm >= at) st[key] = day;
+  }
+  saveSchedule(statePath, st);
   return st;
 }
 
@@ -207,17 +294,26 @@ export function createScheduler(opts: {
   hasQueued: () => boolean;
   runCapture: () => Promise<unknown>;
   now?: () => Date;
+  /** initScheduleState가 돌려준 기록. 파일에 쓰지 못했거나 도는 중에 파일이 깨져도 같은 일정을 다시 돌리지 않는다 */
+  initial?: ScheduleState;
   onTick?: () => void;
 }) {
   const nowFn = opts.now ?? (() => new Date());
   let ticking = false;
+  const known: ScheduleState = { ...opts.initial };
   const tick = async (): Promise<boolean> => {
     if (ticking) return false;
     ticking = true;
     try {
       opts.onTick?.();
       const { hm, day } = timeParts(nowFn());
-      const st = readJson<Record<string, string>>(opts.statePath, {});
+      const file = readStateFile<ScheduleState>(opts.statePath);
+      const st = { ...file.value, ...known } as ScheduleState;
+      if (file.corrupt) saveSchedule(opts.statePath, st);
+      const markDone = (key: string) => {
+        st[key] = known[key] = day;
+        saveSchedule(opts.statePath, st);
+      };
       for (const [key, at, fn] of opts.slots) {
         if (hm >= at && st[key] !== day) {
           log(`일정 실행: ${key}`);
@@ -225,21 +321,26 @@ export function createScheduler(opts: {
           try {
             res = await fn();
           } catch (e: any) {
-            const errMsg = e?.stderr ? gitFailureReason(e) : String(e?.message || e);
+            const errMsg = errorText(e);
             log(`일정 오류(${key}):`, errMsg);
-            st[key] = day;
-            writeJson(opts.statePath, st);
+            markDone(key);
+            await alertOnce(`일정 ${key}`, `⚠️ ${at} 일정(${key})이 실패했습니다: ${errMsg.slice(0, 300)}\n→ 다른 일정은 계속 돌고, 이 일정은 내일 ${at}에 다시 시도합니다.`, errMsg);
             continue;
           }
           if (isLockBusy(res)) {
             log(`일정 보류(${key}): 다른 단계 실행 중 — 다음 주기에 재시도`);
             continue;
           }
-          st[key] = day;
-          writeJson(opts.statePath, st);
+          markDone(key);
         }
       }
-      if (opts.hasQueued()) await opts.runCapture();
+      try {
+        if (opts.hasQueued()) await opts.runCapture();
+      } catch (e: any) {
+        const errMsg = errorText(e);
+        log('수집 시작 오류:', errMsg);
+        await alertOnce('capture', `⚠️ 새로 들어온 글을 수집하지 못하고 있습니다: ${errMsg.slice(0, 300)}\n→ 1분마다 다시 시도합니다.`, errMsg);
+      }
       return true;
     } finally {
       ticking = false;

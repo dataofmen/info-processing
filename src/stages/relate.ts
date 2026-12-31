@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config, kpath } from '../config.ts';
 import * as Q from '../queue.ts';
-import { LimitError, ask } from '../llm/runners.ts';
+import { LimitError, ask, pauseReason } from '../llm/runners.ts';
 import { log, readDoc, walk } from '../util.ts';
 import { RELATION_TYPES, proposeRelations, rawBody, type RelationProposal } from '../relations.ts';
 
@@ -54,7 +54,7 @@ export async function runRelate() {
   let saved = 0;
   for (const item of items.slice(0, config.limits.relatePerRun)) {
     const finish = (state: Q.Item['relations'], note: string) => {
-      Q.save(Object.assign(item, { relations: state }));
+      Q.update(item.id, { relations: state });
       log(`relate ${item.id}: ${note}`);
     };
     try {
@@ -86,7 +86,7 @@ export async function runRelate() {
       finish('done', `후보 ${out.saved.length}건(확인 필요 ${unchecked}) · 탈락 ${out.dropped.length}건 (${r.provider})`);
     } catch (e: any) {
       if (e instanceof LimitError) {
-        log('relate: 모든 프로바이더 한도 — 다음 실행으로 미룸');
+        log(`relate: ${pauseReason(e)} — 다음 실행으로 미룸`);
         break;
       }
       finish('failed', `실패: ${String(e.message).slice(0, 200)}`);

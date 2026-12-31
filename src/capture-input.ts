@@ -1,8 +1,15 @@
 export type TextEntity = { type?: string; url?: string };
 export type ParsedCapture = { urls: string[]; deep: boolean; memo?: string };
 
-const RAW_URL_RE = /https?:\/\/[^\s<>"']+/gi;
-const TRAILING_PUNCT_RE = /[.,;:!?'"`]+$/;
+// 둥근 따옴표·낫표·전각 괄호와 전각 구두점은 주소에 그대로 쓰이지 않으므로 거기서 끊는다
+const RAW_URL_RE = /https?:\/\/[^\s<>"'“”‘’„«»「」『』【】〔〕〈〉《》（）、。，；：！？…]+/gi;
+const TRAILING_PUNCT_RE = /[.,;:!?'"`|]+$/;
+/** 주소 끝에 띄어쓰기 없이 붙은 조사. 바로 앞이 ASCII일 때만 뗀다(한글 경로의 끝 글자는 남긴다) */
+const JOSA_RE = /(?<=[!-~])(?:을|를|은|는|이|가|의|에|에서|에는|에도|으로|로|와|과|랑|이랑|도|만|까지|부터|보다|처럼|이나|나|이라는|라는|입니다|이다)$/;
+/** 호스트 끝 이름이 영문으로 시작해 한글로 끝나면 한글부터는 주소가 아니다(naver.com에서). 한글 도메인은 라벨 전체가 한글이라 걸리지 않는다 */
+const HOST_JOSA_RE = /^(https?:\/\/(?:[^/?#]*\.)?[a-z0-9-]*[a-z0-9])[가-힣]+(?=[/?#:]|$)/i;
+/** 붙어 있는 다음 주소의 시작. web.archive.org/…/https://… 나 ?url=https://… 처럼 주소 안에 든 주소는 나누지 않는다 */
+const NEXT_URL_RE = /(?<![/=?&#:])https?:\/\//gi;
 const CLOSERS = new Map<string, string>([
   [')', '('],
   [']', '['],
@@ -14,7 +21,20 @@ const OPENERS = new Map<string, string>([
   ['[', ']'],
   ['{', '}'],
   ['<', '>'],
+  ['“', '”'],
+  ['‘', '’'],
+  ['「', '」'],
+  ['『', '』'],
+  ['（', '）'],
 ]);
+
+/** 공백 없이 이어진 문자열에서 첫 주소가 끝나는 자리까지만 남긴다. prev는 바로 앞 글자다 */
+function cutUrl(raw: string, prev: string): string {
+  const ends = [raw.indexOf(']('), prev === '<' ? raw.indexOf('|') : -1]; // [주소](주소), <주소|제목>
+  NEXT_URL_RE.lastIndex = 1;
+  ends.push(NEXT_URL_RE.exec(raw)?.index ?? -1, raw.match(HOST_JOSA_RE)?.[1].length ?? -1);
+  return raw.slice(0, Math.min(raw.length, ...ends.filter((i) => i > 0)));
+}
 
 function trimUrl(raw: string): string {
   let u = raw;
@@ -69,10 +89,12 @@ export function parseCaptureText(text: string, entities: TextEntity[] = []): Par
 
   let remainder = '';
   let lastIndex = 0;
-  for (const m of text.matchAll(RAW_URL_RE)) {
-    const start = m.index ?? 0;
-    const raw = m[0];
-    const clean = trimUrl(raw);
+  const re = new RegExp(RAW_URL_RE);
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const start = m.index;
+    const raw = cutUrl(m[0], text[start - 1] ?? '');
+    re.lastIndex = start + raw.length;
+    const clean = trimUrl(trimUrl(raw).replace(JOSA_RE, ''));
     const strippedTail = raw.slice(clean.length);
     let before = text.slice(lastIndex, start);
     let nextIndex = start + raw.length;
@@ -80,7 +102,7 @@ export function parseCaptureText(text: string, entities: TextEntity[] = []): Par
     const closer = OPENERS.get(prev);
     if (closer && strippedTail.includes(closer)) {
       before = before.slice(0, -1);
-    } else if (prev === '<' && text[nextIndex] === '>') {
+    } else if (closer && text[nextIndex] === closer) {
       before = before.slice(0, -1);
       nextIndex += 1;
     }
@@ -94,6 +116,6 @@ export function parseCaptureText(text: string, entities: TextEntity[] = []): Par
     if (entity?.type === 'text_link' && typeof entity.url === 'string') pushUrl(entity.url);
   }
 
-  const { deep, memo } = parseDeepAndMemo(remainder);
+  const { deep, memo } = parseDeepAndMemo(remainder.replace(/\[\s*\]/g, ' ').replace(/<\s*\|([^>]*)>/g, ' $1 '));
   return { urls, deep, memo };
 }

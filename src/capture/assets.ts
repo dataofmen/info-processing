@@ -40,7 +40,7 @@ export function isSupportedImage(buf: Buffer, contentType: string): boolean {
   return true;
 }
 
-type AssetDeps = { download?: typeof download; fetch?: typeof fetch; now?: () => number };
+type AssetDeps = { download?: typeof download; fetch?: typeof fetch; now?: () => number; signal?: AbortSignal };
 
 async function imgurAccessToken(fetchFn: typeof fetch, nowMs: number): Promise<string | null> {
   const { clientId, clientSecret, refreshToken } = config.imgur;
@@ -87,7 +87,7 @@ async function uploadImgur(buf: Buffer, title: string, filename = 'image.webp', 
 }
 
 // URL 안의 괄호 한 겹을 허용한다. 예: .../File:Zettelkasten_(514941699).jpg
-export const IMAGE_MD_RE = /!\[([^\]]*)\]\(((?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"]*")?\)/g;
+export const IMAGE_MD_RE = /!\[((?:\\.|[^\]\\])*)\]\(((?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"]*")?\)/g;
 
 export const imageUrls = (markdown: string) =>
   [...new Set([...markdown.matchAll(IMAGE_MD_RE)].map((m) => m[2]).filter((u) => /^https?:/.test(u)))];
@@ -106,6 +106,7 @@ export async function storeImages(id: string, markdown: string, title: string, d
   const images: string[] = [];
   let n = 0;
   for (const u of urls.slice(0, 20)) {
+    if (deps?.signal?.aborted) break;
     n++;
     try {
       const { buf, type } = await dl(u);
@@ -131,7 +132,7 @@ export async function storeImages(id: string, markdown: string, title: string, d
       log(`이미지 저장 실패(원본 URL 유지): ${e.message}`);
     }
   }
-  if (mapDirty) writeJson(mapPath(), map);
+  if (mapDirty && !deps?.signal?.aborted) writeJson(mapPath(), map);
   const md = markdown.replace(re, (all, alt, u) => (replace.has(u) ? `![${alt}](${replace.get(u)})` : all));
   return { markdown: md, images };
 }

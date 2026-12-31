@@ -63,6 +63,8 @@ export const config = {
     redistill: list(env.LLM_REDISTILL_ORDER || env.LLM_REDUCE_ORDER, defaultReduce),
     /** 해설 노트(D26). 따로 정하지 않으면 증류(reduce)와 같은 순서 */
     explain: list(env.LLM_EXPLAIN_ORDER || env.LLM_REDUCE_ORDER, defaultReduce),
+    /** 읽어 보고 고치기(D32). 증류와 같은 작은 모델로 고치면 나아지지 않아(2026-12-31 측정) 한 단계 큰 모델을 쓴다 */
+    polish: list(env.LLM_POLISH_ORDER, 'agy:gemini-4-neon-medium'),
     /** 노트 검수(D25). 증류한 모델과 다른 모델이 맡도록 순서를 따로 둔다 */
     audit: list(env.LLM_AUDIT_ORDER, 'agy:gemini-4-neon-medium,claude:opus,claude'),
     /** 증류 직후의 전수 검수(D25): 모든 노트의 제목·본문 문장을 원문과 대조한다 */
@@ -86,9 +88,13 @@ export const config = {
     keep: Math.max(1, Math.floor(Number(env.LOG_KEEP) || 3)),
   },
   limits: {
+    /** 글 하나를 여는 시간과 그 글의 이미지를 받는 시간의 상한(각각) */
+    captureMs: Number(process.env.CAPTURE_TIMEOUT_MS || 300_000),
     reducePerRun: 15,
     reflectNotesPerRun: 40,
     reweavePerRun: 10,
+    /** 예전 방식으로 쓴 주제 개요를 reflect 한 번에 몇 개까지 다시 쓸지. 0이면 새 노트가 들어온 주제만 다시 쓴다 */
+    overviewPerRun: Math.max(0, Number(env.OVERVIEW_PER_RUN) || 0),
     rawCharsForLlm: 40000,
     /** 긴 글을 나눠 증류할 때의 최대 구간 수(구간 하나가 rawCharsForLlm). 넘는 뒷부분은 증류하지 않고 출처 노트에 표시한다 */
     reduceChunks: 4,
@@ -100,6 +106,8 @@ export const config = {
     auditPerRun: Math.max(0, Number(env.AUDIT_PER_RUN ?? 3)),
     /** 증류한 노트를 쓰기 전에 다른 모델에게 문장마다 검수받고, 지적된 문장은 고치거나 지운다(REVIEW_ON_DISTILL=0이면 끔) */
     reviewOnDistill: env.REVIEW_ON_DISTILL !== '0',
+    /** 다 쓴 노트를 처음 보는 독자의 눈으로 다시 읽고 막히는 문장을 고친다(POLISH_ON_DISTILL=0이면 끔) */
+    polishOnDistill: env.POLISH_ON_DISTILL !== '0',
     /** 이보다 긴 글은 검수 대상으로 고르지 않는다(검수 모델에 원문 전체를 주므로) */
     auditMaxChars: 60000,
     /** 검수한 문장 가운데 원문이 뒷받침하지 않는 비율이 이를 넘으면 재증류를 멈춘다(검수 문장이 auditMinSentences개 이상일 때) */

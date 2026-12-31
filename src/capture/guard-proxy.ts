@@ -10,7 +10,11 @@ import { BlockedUrlError, assertPublicUrl, safeLookup } from '../url-guard.ts';
  */
 let started: Promise<string> | null = null;
 
-const deny = (where: string, e: unknown) => log(`차단(${where}): ${e instanceof Error ? e.message : e}`);
+/** 우리가 막은 주소와 연결에 실패한 주소를 구분해 남긴다. 주소를 모두 시도하다 실패한 오류(AggregateError)는 message가 비어 있다. */
+const deny = (where: string, e: unknown) => {
+  const why = e instanceof AggregateError ? e.errors.map((x) => x.code || x.message).join(', ') : e instanceof Error ? e.message : String(e);
+  log(`${e instanceof Error && !(e instanceof BlockedUrlError) ? '연결 실패' : '차단'}(${where}): ${why}`);
+};
 
 function connectTunnel(req: http.IncomingMessage, client: net.Socket, head: Buffer) {
   const target = req.url || '';

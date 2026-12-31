@@ -3,16 +3,32 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { config } from '../config.ts';
-import { log } from '../util.ts';
+import { hash, log } from '../util.ts';
 import { CliInvocation, agyCli } from '../cli-tool.ts';
 
-export class LimitError extends Error {}
+/** 글의 문제가 아니라 지금 모델을 쓸 수 없다. 받은 쪽은 항목을 waiting으로 두고 그 실행을 멈춘다. reason으로 이유를 가른다 */
+export class LimitError extends Error {
+  readonly reason: 'limit' | 'outage' = 'limit';
+}
+/** 사용량 제한은 아니지만 모든 프로바이더에 연결하지 못했다(시간 초과·로그인 만료·설치 안 됨). LimitError처럼 다음 실행에서 이어 간다 */
+export class OutageError extends LimitError {
+  override readonly reason = 'outage' as const;
+}
+/** OutageError 메시지의 첫머리. 대기열의 error만 보고도 사용량 제한과 구별한다 */
+export const OUTAGE_LABEL = '모델 연결 문제';
+/** 진짜 사용량 제한인지(연결 문제는 아니다). 덤인 단계는 연결 문제면 건너뛰고, 사용량 제한이면 글 전체를 미룬다 */
+export const isUsageLimit = (e: unknown): boolean => e instanceof LimitError && e.reason === 'limit';
+/** 로그에 쓸 이유 */
+export const pauseReason = (e: LimitError): string => (e.reason === 'outage' ? OUTAGE_LABEL : '사용량 제한');
 /** 설치·모델·로그인 문제. 같은 요청을 다시 보내도 소용없으므로 곧바로 다음 프로바이더로 넘어간다. */
 export class UnavailableError extends Error {}
 
 const LIMIT_RE = /rate.?limit|quota|usage limit|limit reached|resource.?exhausted|\b429\b|too many requests|exceeded|credit balance|hit your (?:\S+\s+){0,3}limit|(?:weekly|daily|5-hour|session|spending)\s+limit/i;
 // 종료 코드 0 응답에서는 일반 본문에 등장하는 'quota'/'exceeded'/'429' 단어를 한도 오류로 오판하지 않는다.
 const EXIT0_LIMIT_RE = /rate.?limit(?:ed)?|usage limit|limit reached|resource.?exhausted|too many requests|credit balance|quota\s+(?:exceeded|reached|exhausted)|hit your (?:\S+\s+){0,3}limit|(?:weekly|daily|5-hour|session|spending)\s+limit/i;
+
+const UNAVAILABLE_RE = /ECONNREFUSED|fetch failed|Auth method|not logged in|login required|종료 코드 41|invalid model selection|not recognized as a known model|시간 초과|timed? out|timeout|failed to authenticate|session expired|token has expired|please (log ?in|run .*login)/i;
+const TIMEOUT_RE = /시간 초과|timed? out|timeout/i;
 
 function sandboxDir() {
   const d = path.join(os.tmpdir(), 'info-pipeline-llm');
@@ -24,6 +40,12 @@ function run(cmd: string, args: string[], stdin: string | null, timeoutMs = 6 * 
   return new Promise((resolve, reject) => {
     const p = spawn(cmd, args, { cwd: sandboxDir(), env: { ...process.env, NO_COLOR: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '', err = '';
+    let stdinError: Error | null = null;
+    // 청크 경계에서 여러 바이트 글자(한글)가 잘리지 않게 한다
+    p.stdout.setEncoding('utf8');
+    p.stderr.setEncoding('utf8');
+    // 입력을 다 읽기 전에 자식이 끝나면 EPIPE가 온다. 받지 않으면 이 프로세스 전체가 죽는다. 결과는 close에서 판단한다
+    p.stdin.on('error', (e) => (stdinError = e));
     const t = setTimeout(() => {
       p.kill('SIGKILL');
       reject(new Error(`${cmd} 시간 초과`));
@@ -45,11 +67,24 @@ function run(cmd: string, args: string[], stdin: string | null, timeoutMs = 6 * 
       }
       if (!out.trim() && LIMIT_RE.test(err)) return reject(new LimitError(`${cmd}: 사용량 제한`));
       if (!out.includes('{') && EXIT0_LIMIT_RE.test(both)) return reject(new LimitError(`${cmd}: 사용량 제한`));
+      const failure = errorReply(out);
+      if (failure) return reject(LIMIT_RE.test(failure) ? new LimitError(`${cmd}: 사용량 제한`) : new Error(`${cmd} 오류 응답: ${failure.slice(0, 250)}`));
+      if (stdin && stdinError) return reject(new Error(`${cmd}가 입력을 다 읽지 않고 종료(${stdinError.message})`));
       resolve(out);
     });
     if (stdin !== null) p.stdin.end(stdin);
     else p.stdin.end();
   });
+}
+
+/** 종료 코드 0으로 온 응답이 결과가 아니라 CLI의 오류 객체({"type":"error",…})이면 그 내용 */
+function errorReply(out: string): string | null {
+  try {
+    const v = parseJson(out);
+    return v?.type === 'error' || v?.is_error === true ? JSON.stringify(v) : null;
+  } catch {
+    return null;
+  }
 }
 
 const HEAD = '위 지시를 따르세요. 파일을 만들거나 도구를 쓰지 말고, 설명 없이 JSON 한 개만 출력하세요.';
@@ -118,20 +153,49 @@ export function parseJson(text: string): any {
 
 export type LlmResult<T> = { value: T; provider: string };
 
+// 연결 문제로 끝난 요청의 기록(프로세스 안에서만). 같은 글이 시간 초과를 끝없이 되풀이하며 뒤의 글까지 막지 않게 센다
+const OUTAGE_LIMIT = 3;
+const OUTAGE_GAP_MS = 60 * 60_000;
+const outages = new Map<string, { n: number; at: number; answers: number }>();
+let answers = 0;
+
 /**
- * 순서대로 시도. 사용량 제한이면 다음 프로바이더로, 모두 제한이면 LimitError.
+ * 모든 프로바이더에 연결하지 못했을 때 던질 오류를 고른다. 보통은 OutageError(대기)다.
+ * 비용이 든 실패(시간 초과이거나, 그 사이 다른 요청에는 모델이 답함)가 같은 글에서 1시간 넘는 간격으로 OUTAGE_LIMIT번
+ * 이어지면 그 글의 문제로 보고 보통 오류(실패)를 던진다. 로그인 만료처럼 바로 끝나는 실패만 이어지면 계속 기다린다.
+ */
+function outage(order: string[], prompt: string, timedOut: boolean, lastErr: Error | null): Error {
+  const why = String(lastErr?.message || '').slice(0, 200);
+  // 프롬프트 앞부분에는 실행마다 달라지는 글(노트 목록 등)이 있다. 원문이 오는 끝부분으로 같은 글인지 본다
+  const key = hash(`${order.join(',')}\n${prompt.slice(-2000)}`, 16);
+  const was = outages.get(key);
+  const costly = timedOut || was?.answers !== answers;
+  if (!was) outages.set(key, { n: 1, at: Date.now(), answers });
+  else if (costly && Date.now() - was.at >= OUTAGE_GAP_MS) Object.assign(was, { n: was.n + 1, at: Date.now(), answers });
+  if ((was?.n ?? 0) >= OUTAGE_LIMIT) {
+    outages.delete(key);
+    return new Error(`같은 요청에서 모델 연결 문제가 ${OUTAGE_LIMIT}번 되풀이되어 멈춥니다(마지막: ${why})`);
+  }
+  return new OutageError(`${OUTAGE_LABEL}(사용량 제한 아님): 모든 모델이 시간 초과·로그인 만료·설치 안 됨 중 하나입니다. 마지막 오류: ${why}`);
+}
+
+/**
+ * 순서대로 시도. 사용량 제한이면 다음 프로바이더로, 모두 제한이면 LimitError, 모두 연결 문제이면 OutageError.
  * validate가 던지면(형식 불량) 같은 프로바이더로 1회 재시도 후 다음으로.
  */
 export async function ask<T>(order: string[], prompt: string, validate: (v: any) => T, opts?: { minTimeoutMs?: number }): Promise<LlmResult<T>> {
-  let limited = 0, unavailable = 0, tried = 0;
+  let limited = 0, unavailable = 0, tried = 0, recoverable = 0, timedOut = false;
   let lastErr: Error | null = null;
   for (const name of order) {
     const fn = provider(name);
     if (!fn) continue;
     tried++;
     for (let attempt = 0; attempt < 2; attempt++) {
+      let answered = false;
       try {
         const out = await fn(attempt ? `${prompt}\n\n(직전 출력이 형식 오류였습니다: ${lastErr?.message}. 스키마를 정확히 지키세요.)` : prompt, opts?.minTimeoutMs);
+        answered = true;
+        answers++;
         return { value: validate(parseJson(out)), provider: name };
       } catch (e: any) {
         lastErr = e;
@@ -140,8 +204,12 @@ export async function ask<T>(order: string[], prompt: string, validate: (v: any)
           log(`${name} 사용량 제한 → 다음 프로바이더`);
           break;
         }
-        if (e instanceof UnavailableError || e.code === 'ENOENT' || /ECONNREFUSED|fetch failed|Auth method|not logged in|login required|종료 코드 41|invalid model selection|not recognized as a known model|시간 초과|timed? out|timeout|failed to authenticate|session expired|please (log ?in|run .*login)/i.test(e.message)) {
+        // 답이 온 뒤의 오류는 형식 검증이다. 그 메시지에 든 글의 낱말("timeout" 등)을 연결 문제로 오해하지 않는다
+        if (!answered && (e instanceof UnavailableError || e.code === 'ENOENT' || UNAVAILABLE_RE.test(e.message))) {
           unavailable++;
+          // 모델 이름이 틀린 것은 설정 문제라 기다려도 낫지 않는다
+          if (!(e instanceof UnavailableError) && !/invalid model selection|not recognized as a known model/i.test(e.message)) recoverable++;
+          timedOut ||= TIMEOUT_RE.test(e.message);
           log(`${name} 사용 불가(${e.code || e.message}) → 다음`);
           break;
         }
@@ -150,6 +218,7 @@ export async function ask<T>(order: string[], prompt: string, validate: (v: any)
     }
   }
   if (limited && limited + unavailable === tried) throw new LimitError('모든 프로바이더 사용량 제한');
+  if (recoverable && unavailable === tried) throw outage(order, prompt, timedOut, lastErr);
   throw lastErr || new Error('사용 가능한 프로바이더 없음');
 }
 
