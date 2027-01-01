@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"<스킬을 둔 저장소의 절대 경로>/skills/hotl-doc-review/bin/hotl-review.mjs\" hook-check",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

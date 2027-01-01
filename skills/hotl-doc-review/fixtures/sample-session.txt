@@ -1,0 +1,135 @@
+$ hotl-review init --title "HOTL 문서 리뷰 샘플" --slug sample-review --dir . --now 2026-12-03T00:40:00+09:00
+{
+  "ok": true,
+  "path": "docs/reviews/2026-12-03-sample-review.md",
+  "id": "rv-20261203-sample-review",
+  "created_at": "2026-12-03T00:40:00+09:00",
+  "next": "T3 파일 소스 뷰에서 줄 코멘트를 달거나 문서에 `> [!review]` callout 을 쓰면 ingest 로 Review Log 에 올립니다"
+}
+exit=0
+sha256(doc)=8af13f3c2551311bea21a1546420ab1112a4dffb49be68e8fb7e69bb9b8bfd9e
+
+# (본문 작성: Summary/Body 를 sample-body.md 내용으로 채움)
+sha256(doc)=2cb277f4860a4e38e33466cbf7d95235327e6c4de045b6441860e04ef357617c
+
+$ hotl-review ingest --doc docs/reviews/2026-12-03-sample-review.md --from-json inline-comments.json --now 2026-12-03T00:45:00+09:00
+{
+  "ok": true,
+  "doc": "docs/reviews/2026-12-03-sample-review.md",
+  "hotl_id": "rv-20261203-sample-review",
+  "appended": true,
+  "added": 2,
+  "count": 2,
+  "head": "sha256:23ced9c57868d6e875c1865b0a295dcf3f4666db246117b43c92563019857b4d",
+  "entries": [
+    {
+      "id": "RL-df66b2b7fd9f",
+      "comment_key": "sha256:df66b2b7fd9f778e8c530de21aeda8aeedf623208ca46aa2339b81a91e982080",
+      "appended": true,
+      "status": "open"
+    },
+    {
+      "id": "RL-a6c3c124ccb6",
+      "comment_key": "sha256:a6c3c124ccb6e6da5ba3132d404792cd503f201311cbf5991c924c9055f1c042",
+      "appended": true,
+      "status": "open"
+    }
+  ]
+}
+exit=0
+sha256(doc)=267460491c4dfc11905f2b869f042ab2c4eeec3106a0e2735569a223c44553d7
+
+$ hotl-review ingest --doc docs/reviews/2026-12-03-sample-review.md --from-doc --now 2026-12-03T00:50:00+09:00
+{
+  "ok": true,
+  "doc": "docs/reviews/2026-12-03-sample-review.md",
+  "hotl_id": "rv-20261203-sample-review",
+  "appended": true,
+  "added": 1,
+  "count": 3,
+  "head": "sha256:6b377295df7bc3ed115c12edc9c13e1012d251819ddb550c2b413d26b57426a5",
+  "entries": [
+    {
+      "id": "RL-4203d412c079",
+      "comment_key": "sha256:4203d412c07966ec5073eaf0b54cfec373911d9e3818292c648e83c565ca5f92",
+      "appended": true,
+      "status": "fanout-pending"
+    }
+  ]
+}
+exit=0
+sha256(doc)=b59278994fc3865dd7915d2b221000e3b34c351cb3f2acfd4b65464dd844badf
+
+$ hotl-review verify --doc docs/reviews/2026-12-03-sample-review.md
+{
+  "ok": true,
+  "doc": "docs/reviews/2026-12-03-sample-review.md",
+  "errors": [],
+  "hotl_id": "rv-20261203-sample-review",
+  "entries": 3,
+  "head": "sha256:6b377295df7bc3ed115c12edc9c13e1012d251819ddb550c2b413d26b57426a5"
+}
+exit=0
+sha256(doc)=b59278994fc3865dd7915d2b221000e3b34c351cb3f2acfd4b65464dd844badf
+
+# (같은 입력을 나중 시각에 다시 실행: 엔트리도 파일 해시도 그대로여야 한다)
+
+$ hotl-review ingest --doc docs/reviews/2026-12-03-sample-review.md --from-json inline-comments.json --now 2026-12-03T09:00:00+09:00
+{
+  "ok": true,
+  "doc": "docs/reviews/2026-12-03-sample-review.md",
+  "hotl_id": "rv-20261203-sample-review",
+  "appended": false,
+  "added": 0,
+  "count": 3,
+  "head": "sha256:6b377295df7bc3ed115c12edc9c13e1012d251819ddb550c2b413d26b57426a5",
+  "entries": [
+    {
+      "id": "RL-df66b2b7fd9f",
+      "comment_key": "sha256:df66b2b7fd9f778e8c530de21aeda8aeedf623208ca46aa2339b81a91e982080",
+      "appended": false,
+      "status": "open"
+    },
+    {
+      "id": "RL-a6c3c124ccb6",
+      "comment_key": "sha256:a6c3c124ccb6e6da5ba3132d404792cd503f201311cbf5991c924c9055f1c042",
+      "appended": false,
+      "status": "open"
+    }
+  ]
+}
+exit=0
+sha256(doc)=b59278994fc3865dd7915d2b221000e3b34c351cb3f2acfd4b65464dd844badf
+
+$ hotl-review ingest --doc docs/reviews/2026-12-03-sample-review.md --from-doc --now 2026-12-03T09:00:00+09:00
+{
+  "ok": true,
+  "doc": "docs/reviews/2026-12-03-sample-review.md",
+  "hotl_id": "rv-20261203-sample-review",
+  "appended": false,
+  "added": 0,
+  "count": 3,
+  "head": "sha256:6b377295df7bc3ed115c12edc9c13e1012d251819ddb550c2b413d26b57426a5",
+  "entries": [
+    {
+      "id": "RL-4203d412c079",
+      "comment_key": "sha256:4203d412c07966ec5073eaf0b54cfec373911d9e3818292c648e83c565ca5f92",
+      "appended": false,
+      "status": "fanout-pending"
+    }
+  ]
+}
+exit=0
+sha256(doc)=b59278994fc3865dd7915d2b221000e3b34c351cb3f2acfd4b65464dd844badf
+
+$ hotl-review verify --doc docs/reviews/2026-12-03-sample-review.md
+{
+  "ok": true,
+  "doc": "docs/reviews/2026-12-03-sample-review.md",
+  "errors": [],
+  "hotl_id": "rv-20261203-sample-review",
+  "entries": 3,
+  "head": "sha256:6b377295df7bc3ed115c12edc9c13e1012d251819ddb550c2b413d26b57426a5"
+}
+exit=0
+sha256(doc)=b59278994fc3865dd7915d2b221000e3b34c351cb3f2acfd4b65464dd844badf
